@@ -1,0 +1,270 @@
+import asyncio
+import json
+import wave
+
+import numpy as np
+import pytest
+from fakes import (
+    CALLED,
+    CALLER,
+    FakeClock,
+    FakeProvider,
+    FakeWebSocket,
+    frames,
+    media_in,
+    settings,
+    silence,
+    start_message,
+    voice,
+)
+
+from app.tools.registry import ToolRegistry
+from app.voice.providers import base
+from app.voice.session import CallSession
+
+
+async def settle():
+    for _ in range(3):
+        await asyncio.sleep(0.012)
+
+
+class Call:
+    def __init__(self, tmp_path, provider=None, tools=None, session_args=None, **overrides):
+        self.dir = tmp_path
+        self.clock = FakeClock()
+        self.ws = FakeWebSocket()
+        self.provider = provider or FakeProvider()
+        self.session = CallSession(
+            self.ws,
+            start_message(),
+            self.provider,
+            tools or ToolRegistry(),
+            settings(tmp_path, **overrides),
+            clock=self.clock,
+            **(session_args or {}),
+        )
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self.session.run())
+        await settle()
+        return self
+
+    async def __aexit__(self, *exc):
+        if not self.task.done():
+            self.ws.disconnect()
+            await self.end()
+
+    async def caller(self, pcm):
+        for frame in frames(pcm):
+            self.clock.advance(0.02)
+            self.ws.put(media_in(frame))
+            for _ in range(5):  # let the reader take the frame
+                await asyncio.sleep(0)
+            assert self.ws.inbox.empty()
+            await self.session.pacer.pump()  # what the ticker does in a real call
+
+    async def agent(self, event):
+        self.provider.emit(event)
+        await settle()
+
+    async def end(self):
+        return await asyncio.wait_for(self.task, 2)
+
+    def log(self):
+        (path,) = (self.dir / "calls").glob("*.json")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+async def assert_clean(call, reason):
+    assert await call.end() == reason
+    assert call.log()["end_reason"] == reason
+    assert call.provider.closed and call.ws.closed
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+async def test_audio_is_forwarded_including_silence_and_transcripts_are_merged(tmp_path, caplog):
+    caplog.set_level("DEBUG")
+    async with Call(tmp_path) as call:
+        await call.caller(silence(60))
+        for speaker, text in [
+            ("caller", "mera num"),
+            ("caller", "ber 98123 45678 hai"),
+            ("agent", "ji"),
+            ("agent", ", sava crore 12500000"),
+        ]:
+            await call.agent(base.Transcript(speaker, text))
+        call.ws.put({"event": "stop", "stop": {"reason": "callended"}})
+        await assert_clean(call, "caller_hangup")
+    assert call.provider.audio == [bytes(320)] * 3
+    log = call.log()
+    assert [t["speaker"] for t in log["transcript"]] == ["caller", "agent"]
+    assert log["transcript"][0]["text"] == "mera number ******5678 hai"
+    assert log["transcript"][1]["text"] == "ji, sava crore 12500000"
+    assert log["from"] == "******5678" and log["provider"] == "fake"
+    assert log["usage"] == {"tokens": 7}
+    assert not call.ws.events("stop")
+    everything = json.dumps(log) + caplog.text
+    for secret in (CALLER, CALLER[3:], CALLED, "98123 45678"):
+        assert secret not in everything
+
+
+@pytest.mark.parametrize("speech_ms,clears", [(200, 0), (400, 1), (1000, 1)])
+async def test_barge_in_needs_sustained_speech_and_flushes_once(tmp_path, speech_ms, clears):
+    async with Call(tmp_path) as call:
+        await call.agent(base.AudioOut(voice(5000)))
+        await call.caller(voice(speech_ms) + silence(300))
+        assert len(call.ws.events("clear")) == clears
+    stats = call.log()["metrics"]["barge_in_stop_ms"]
+    assert stats["count"] == clears
+    if clears:
+        assert 250 <= stats["p50"] <= 360
+
+
+async def test_silent_agent_audio_is_not_interrupted(tmp_path):
+    async with Call(tmp_path) as call:
+        await call.agent(base.AudioOut(silence(5000)))
+        await call.caller(voice(600))
+        assert not call.ws.events("clear")
+
+
+async def test_late_old_audio_is_dropped_while_the_caller_keeps_talking(tmp_path):
+    async with Call(tmp_path) as call:
+        await call.agent(base.AudioOut(voice(2000)))
+        await call.caller(voice(500))
+        sent = len(call.ws.events("media"))
+        await call.agent(base.AudioOut(voice(500)))
+        assert len(call.ws.events("media")) == sent
+        await call.caller(silence(300))
+        await call.agent(base.AudioOut(voice(100)))
+        assert len(call.ws.events("media")) == sent + 1
+
+
+async def test_interrupting_provider_flushes_only_on_its_event(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True)) as call:
+        await call.agent(base.AudioOut(voice(5000)))
+        await call.caller(voice(600))
+        assert not call.ws.events("clear")
+        await call.agent(base.Interrupted())
+        assert len(call.ws.events("clear")) == 1
+    assert call.log()["metrics"]["barge_in_stop_ms"]["count"] == 1
+
+
+async def test_reply_delay_is_measured_from_last_voiced_frame(tmp_path):
+    async with Call(tmp_path) as call:
+        await call.caller(voice(400) + silence(500))
+        await call.agent(base.AudioOut(voice(100)))
+    assert 490 <= call.log()["metrics"]["reply_delay_ms"]["p50"] <= 520
+
+
+async def test_tool_runs_and_returns_its_result(tmp_path):
+    async with Call(tmp_path) as call:
+        await call.agent(base.ToolCall("c1", "search_properties", {"city": "Pune"}))
+        assert call.provider.results[0][0] == "c1"
+        assert call.provider.results[0][1]["results"]
+    assert call.log()["tool_calls"][0]["name"] == "search_properties"
+    assert call.log()["metrics"]["tool_ms"]["count"] == 1
+
+
+class SlowTools(ToolRegistry):
+    async def execute(self, name, args):
+        await asyncio.sleep(30)
+
+
+async def test_tool_timeout_returns_error_without_blocking_audio(tmp_path):
+    async with Call(tmp_path, tools=SlowTools(), session_args={"tool_timeout_s": 0.2}) as call:
+        await call.agent(base.ToolCall("c1", "search_properties", {}))
+        await call.caller(silence(40))
+        assert len(call.provider.audio) == 2 and not call.provider.results
+        await asyncio.sleep(0.25)
+        assert "error" in call.provider.results[0][1]
+        call.ws.disconnect()
+        await assert_clean(call, "caller_hangup")
+
+
+@pytest.mark.parametrize("how", ["hangup", "pending_tool"])
+async def test_hangup_leaves_nothing_running(tmp_path, how):
+    async with Call(tmp_path, tools=SlowTools()) as call:
+        if how == "pending_tool":
+            await call.agent(base.ToolCall("c1", "search_properties", {}))
+        call.ws.disconnect()
+        await assert_clean(call, "caller_hangup")
+
+
+@pytest.mark.parametrize(
+    "event,reason",
+    [
+        (base.Closed("gone"), "provider_closed"),
+        (base.ProviderError("boom", "wss://x?key=SECRET", True), "provider_error"),
+        (RuntimeError("wss://x?key=SECRET"), "provider_error"),
+    ],
+)
+async def test_provider_drop_ends_cleanly(tmp_path, caplog, event, reason):
+    async with Call(tmp_path) as call:
+        call.provider.emit(event)
+        await assert_clean(call, reason)
+    assert call.ws.events("stop")
+    assert "SECRET" not in caplog.text + json.dumps(call.log())
+
+
+async def test_connect_failure_ends_cleanly(tmp_path, caplog):
+    provider = FakeProvider(connect_error=OSError("wss://x?key=SECRET"))
+    async with Call(tmp_path, provider) as call:
+        await assert_clean(call, "connect_failed")
+    assert call.ws.events("stop") and "SECRET" not in caplog.text + json.dumps(call.log())
+
+
+async def test_max_duration(tmp_path):
+    async with Call(tmp_path, max_call_seconds=60) as call:
+        call.clock.advance(61)
+        await assert_clean(call, "max_duration")
+    assert call.ws.events("stop")
+
+
+async def test_cancel_ends_cleanly(tmp_path):
+    async with Call(tmp_path) as call:
+        call.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call.task
+        assert call.log()["end_reason"] == "cancelled"
+        assert call.provider.closed and call.ws.closed
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+@pytest.mark.parametrize("speech_ms,limit_s", [(1000, 1.0), (20_000, 6.0)])
+async def test_end_call_lets_speech_finish_up_to_six_seconds(tmp_path, speech_ms, limit_s):
+    async with Call(tmp_path) as call:
+        await call.agent(base.AudioOut(voice(speech_ms)))
+        await call.agent(base.ToolCall("c1", "end_call", {"reason": "bye"}))
+        began = call.clock()
+        while not call.task.done():
+            assert not call.ws.events("stop")
+            call.clock.advance(0.1)
+            await asyncio.sleep(0.012)
+            assert call.clock() - began < 7
+        await assert_clean(call, "agent_ended")
+    assert call.clock() - began >= limit_s
+    assert call.ws.sent[-1]["event"] == "stop"
+
+
+async def test_recording_only_for_a_listed_number(tmp_path):
+    async with Call(tmp_path, record_test_numbers="+919800000000") as call:
+        await call.caller(voice(100))
+    assert not (tmp_path / "recordings").exists() and call.log()["recording"] is None
+    assert "recorded" not in call.provider.config.greeting_instruction
+
+
+async def test_recording_has_caller_left_and_trimmed_agent_right(tmp_path):
+    async with Call(tmp_path, record_test_numbers=f"+919800000000, {CALLER}") as call:
+        await call.agent(base.AudioOut(voice(5000)))
+        await call.caller(voice(500) + silence(500))
+    assert call.provider.config.greeting_instruction.endswith(
+        "Also say this test call is being recorded."
+    )
+    with wave.open(str(tmp_path / "recordings" / call.log()["recording"])) as recording:
+        assert (recording.getnchannels(), recording.getframerate()) == (2, 8000)
+        audio = np.frombuffer(recording.readframes(recording.getnframes()), dtype="<i2")
+    left, right = audio[0::2], audio[1::2]
+    assert np.abs(left[:4000]).max() > 1000
+    heard = np.flatnonzero(right)[-1] / 8000
+    assert 0.25 <= heard <= 0.36  # cut at the flush, not the 5 s the model produced
+    assert len(left) >= 8000
