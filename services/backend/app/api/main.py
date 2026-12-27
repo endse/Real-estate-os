@@ -10,7 +10,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from app.api import auth, calls, followups, leads, properties, visits
+from app.api import auth, calls, dashboard, followups, leads, properties, visits
 from app.db import Database
 from app.domain.common import DomainError
 from app.settings import Settings, get_settings
@@ -25,6 +25,7 @@ ROUTERS: list[APIRouter] = [
     visits.router,
     calls.router,
     followups.router,
+    dashboard.router,
 ]
 
 # A page on another site can send a form here with the user's cookie, but cannot add this header.

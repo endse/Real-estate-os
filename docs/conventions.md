@@ -15,6 +15,9 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Tests | `uv run pytest -q` |
 | Lint | `uv run ruff check . && uv run ruff format --check .` |
 | Voice gateway | `uv run uvicorn app.gateway:app --port 8090` |
+| CRM API | `uv run uvicorn app.api.main:app --port 8100` |
+| Summary worker | `uv run python -m app.worker` |
+| Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
 
 ## Rules
 - Audio inside the app is always PCM16 little-endian mono 8 kHz in 20 ms frames (320 bytes). Convert only inside a provider adapter.

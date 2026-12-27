@@ -429,6 +429,8 @@ async def cancel_visit(
     """Frees the slot. Cancelling a cancelled visit changes nothing."""
     require_aware(now)
     zone = await org_timezone(connection, org_id)
+    # The lead is locked first, as in a reschedule, so the two cannot block each other.
+    await _lock_lead(connection, (await _visit_row(connection, visit_id)).lead_id)
     row = await _visit_row(connection, visit_id, lock=True)
     if row.status == "cancelled":
         return _visit(row, zone)
@@ -436,6 +438,14 @@ async def cancel_visit(
         raise DomainError("not_booked", "Only a booked visit can be cancelled.")
     await connection.execute(
         text("UPDATE visits SET status = 'cancelled' WHERE id = :id"), {"id": visit_id}
+    )
+    await connection.execute(
+        text(
+            "UPDATE leads SET status = 'qualified', updated_at = :now"
+            " WHERE id = :lead AND status = 'visit_scheduled' AND NOT EXISTS"
+            " (SELECT 1 FROM visits WHERE lead_id = :lead AND status = 'booked')"
+        ),
+        {"now": now, "lead": row.lead_id},
     )
     await record_activity(
         connection,
@@ -544,5 +554,21 @@ async def list_visits(
             " ORDER BY v.starts_at, v.id"
         ),
         {"org": org_id, "start": start, "end": end, "user": assigned_user_id},
+    )
+    return [_visit(row, zone) for row in rows]
+
+
+async def upcoming_visits(
+    connection: AsyncConnection, org_id: UUID, now: datetime, limit: int = 5
+) -> list[Visit]:
+    """Booked visits that have not started, soonest first."""
+    now = require_aware(now)
+    zone = await org_timezone(connection, org_id)
+    rows = await connection.execute(
+        text(
+            f"{_VISITS} WHERE v.org_id = :org AND v.status = 'booked' AND v.starts_at >= :now"
+            " ORDER BY v.starts_at, v.id LIMIT :limit"
+        ),
+        {"org": org_id, "now": now, "limit": limit},
     )
     return [_visit(row, zone) for row in rows]

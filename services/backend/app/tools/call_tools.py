@@ -538,7 +538,10 @@ class CallTools:
         visit = await book()
         if visit.status != "booked":
             raise DomainError("not_booked", "That visit was cancelled. Offer another time.")
+        lead = await leads.get_lead(connection, self._org, lead_id)
+        ask = {} if lead.name else {"next": "Their name is missing. Ask for it now and save it."}
         return {
+            **ask,
             "booked": True,
             "reference": visit.reference,
             "reference_spoken": " ".join(c for c in visit.reference if c.isalnum()),

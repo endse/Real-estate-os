@@ -157,6 +157,22 @@ async def test_tool_round_trip_and_cancellation():
         await provider.close()
 
 
+async def test_ending_the_call_does_not_prompt_another_goodbye():
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        for _ in range(2):  # setup, greeting
+            await vendor.next()
+        await vendor.send(
+            {"toolCall": {"functionCalls": [{"id": "e", "name": "end_call", "args": {}}]}}
+        )
+        assert (await next_event(provider.events())).name == "end_call"
+        await provider.send_tool_result("e", {"ok": True})
+        [sent] = (await vendor.next())["toolResponse"]["functionResponses"]
+        assert sent["scheduling"] == "SILENT"
+        await provider.close()
+
+
 async def test_bad_messages_and_go_away_do_not_end_the_session(caplog):
     async with FakeVendor(READY) as vendor:
         provider, events = await session(vendor)

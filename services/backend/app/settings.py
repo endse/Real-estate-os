@@ -18,13 +18,16 @@ class Settings(BaseSettings):
     gpt_live_speech_eagerness: Literal["low", "medium", "high"] = "low"
     gpt_live_backend_model: str = "gpt-6-luna"
 
+    # Writes the call summaries, with openai_api_key.
+    summary_model: str = "gpt-6-luna"
+
     gemini_api_key: SecretStr | None = None
     gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Sulafat"
     gemini_live_language: str = "hi-IN"
     gemini_live_silence_ms: int = 500
-    # LOW needs clearer speech before it cuts the agent off, or decides the caller has finished.
-    gemini_live_start_sensitivity: Literal["LOW", "HIGH"] = "LOW"
+    # LOW start misses short answers such as "haan". The session ignores cut-offs with no speech.
+    gemini_live_start_sensitivity: Literal["LOW", "HIGH"] = "HIGH"
     gemini_live_end_sensitivity: Literal["LOW", "HIGH"] = "HIGH"
 
     # Exotel sends these as HTTP Basic auth. Calls are refused while they are unset.

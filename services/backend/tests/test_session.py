@@ -325,7 +325,8 @@ async def test_end_call_lets_speech_finish_up_to_six_seconds(tmp_path, speech_ms
         await call.agent(base.ToolCall("c1", "end_call", {"reason": "bye"}))
         began = call.clock()
         while not call.task.done():
-            assert not call.ws.events("stop")
+            if call.clock() - began < limit_s:
+                assert not call.ws.events("stop")
             call.clock.advance(0.1)
             await asyncio.sleep(0.012)
             assert call.clock() - began < 7
@@ -364,19 +365,21 @@ async def test_recording_has_caller_left_and_trimmed_agent_right(tmp_path):
     assert len(left) >= 8000
 
 
-async def test_agent_carries_on_after_noise_cuts_it_off(tmp_path):
+@pytest.mark.parametrize("said,asks", [("Yeh flat Noida mein", 1), ("Kaisa laga aapko?", 0)])
+async def test_noise_does_not_stop_the_agent(tmp_path, said, asks):
+    """The vendor stops generating, but what it already sent is still played."""
     async with Call(tmp_path, FakeProvider(emits_interrupted=True)) as call:
+        await call.agent(base.Transcript("agent", f"AI assistant, call record hoti hai. {said}"))
         await call.agent(base.AudioOut(voice(1000)))
         await call.agent(base.Interrupted())
-        call.clock.advance(1.7)
-        await settle()
-        assert call.provider.instructions == []
-        call.clock.advance(0.2)
-        await settle()
-        assert len(call.provider.instructions) == 1
-        call.clock.advance(5)
-        await settle()
-        assert len(call.provider.instructions) == 1
+        for _ in range(20):
+            call.clock.advance(0.1)
+            await settle()
+        assert call.provider.instructions == [] and not call.ws.events("clear")
+        for _ in range(30):
+            call.clock.advance(0.1)
+            await settle()
+        assert len(call.provider.instructions) == asks
 
 
 async def test_an_introduction_the_caller_talked_over_is_given_again(tmp_path):
@@ -395,8 +398,10 @@ async def test_an_introduction_the_caller_talked_over_is_given_again(tmp_path):
     async with Call(tmp_path, provider, session_args=args, record_calls=True) as call:
         await call.agent(base.AudioOut(voice(3000)))
         await call.agent(base.Transcript("agent", "I am Nira, the AI assistant, this is recorded"))
+        await call.caller(voice(600))
         await call.agent(base.Interrupted())
         await call.agent(base.Transcript("caller", "Hello?"))
+        await call.caller(silence(400))
         await call.agent(base.Transcript("agent", "Haan ji, boliye"))
         await quiet(call)
         [asked] = call.provider.instructions
@@ -424,3 +429,89 @@ async def test_agent_waits_when_the_caller_really_spoke(tmp_path):
         call.clock.advance(5)
         await settle()
         assert call.provider.instructions == []
+
+
+class PriceTools(ToolRegistry):
+    def execute(self, name, args, tool_call_id=None):
+        return {"results": [{"name": "Green Acres", "price_spoken": "eighty-five lakh"}]}
+
+
+async def misquote(call, *deltas):
+    await call.agent(base.ToolCall("c1", "search_properties", {}))
+    for delta in deltas:
+        await call.agent(base.Transcript("agent", delta))
+
+
+async def pass_time(call, seconds=3):
+    for _ in range(seconds * 2):
+        call.clock.advance(0.5)
+        await settle()
+
+
+WRONG = ("iski keemat as", "si lakh pach", "aas thousand hai")
+INTRO = "Main AI assistant, call record hoti hai. "
+
+
+async def test_a_misquoted_price_is_corrected_once_when_all_is_quiet(tmp_path, caplog):
+    saved = []
+
+    async def save(end_reason, metrics, *rest):
+        saved.append(metrics)
+
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, PriceTools(), session_args={"save": save}) as call:
+        await call.agent(base.AudioOut(voice(2000)))
+        await misquote(call, INTRO, *WRONG, ". ")
+        assert call.provider.instructions == []  # the agent is still speaking
+        await pass_time(call, 6)
+        [asked] = call.provider.instructions
+        assert asked.startswith("[System note, not the caller]")
+        assert "price of Green Acres" in asked and "eighty-five lakh" in asked
+    assert saved[0]["errors"] == ["price misquoted"]
+    assert "price misquoted" in caplog.text and "lakh" not in caplog.text
+
+
+async def test_a_sentence_without_punctuation_is_checked_after_a_pause(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True), PriceTools()) as call:
+        await misquote(call, INTRO, *WRONG)
+        await pass_time(call)
+        assert len(call.provider.instructions) == 1
+
+
+async def test_no_correction_when_the_agent_has_already_put_it_right(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True), PriceTools()) as call:
+        await misquote(call, INTRO, *WRONG, ". ", "Maaf kijiye, eighty-five lakh. ")
+        await pass_time(call)
+        assert call.provider.instructions == []
+
+
+async def test_at_most_three_corrections_a_call(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True), PriceTools()) as call:
+        await misquote(call, INTRO)
+        for _ in range(5):
+            await call.agent(base.Transcript("agent", "Keemat assi lakh hai. "))
+            await pass_time(call)
+        assert len(call.provider.instructions) == 3
+
+
+async def test_no_correction_for_a_provider_that_takes_no_instructions(tmp_path):
+    async with Call(tmp_path, tools=PriceTools()) as call:
+        await misquote(call, *WRONG, ". ")
+        await pass_time(call)
+        assert call.provider.instructions == []
+    assert call.log()["errors"] == ["price misquoted"]
+
+
+async def test_a_broken_price_check_does_not_affect_the_call(tmp_path, monkeypatch):
+    def broken(*args):
+        raise RuntimeError("boom")
+
+    for name in ("learn", "heard", "check"):
+        monkeypatch.setattr(f"app.voice.price_check.PriceCheck.{name}", broken)
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True), PriceTools()) as call:
+        await misquote(call, *WRONG, ". ")
+        await call.agent(base.Transcript("caller", "haan"))
+        assert call.provider.results
+        assert not call.task.done()
+        call.ws.disconnect()
+        await assert_clean(call, "caller_hangup")

@@ -178,4 +178,6 @@ class GeminiLiveProvider(WebsocketProvider):
         if name is None or self._closing:
             return
         response = {"id": call_id, "name": name, "response": {"result": result}}
+        if name == "end_call":
+            response["scheduling"] = "SILENT"  # or it says goodbye a second time
         await self._send({"toolResponse": {"functionResponses": [response]}})

@@ -12,3 +12,8 @@ __pycache__/
 
 # Call logs and test recordings contain personal data
 services/backend/var/
+
+# Web
+.next/
+out/
+*.tsbuildinfo

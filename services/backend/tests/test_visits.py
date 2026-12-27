@@ -303,6 +303,30 @@ async def test_cancel_frees_the_slot(db, setup, owner):
     await book(db, org, await add_lead(owner, org), home, at(11))
 
 
+async def test_cancelling_the_last_visit_takes_back_the_lead_status(db, setup, owner):
+    org, lead, home = setup
+
+    async def status():
+        [(value,)] = await run(owner, "SELECT status FROM leads WHERE id = :l", l=lead)
+        return value
+
+    async def cancel(visit):
+        async with db.tenant(org.id) as connection:
+            await visits.cancel_visit(connection, org.id, SYSTEM, visit.id, NOW)
+
+    first = await book(db, org, lead, home, at(11))
+    second = await book(db, org, lead, await add_property(owner, org), at(14))
+    await cancel(first)
+    assert await status() == "visit_scheduled"  # one visit is still booked
+    await cancel(second)
+    assert await status() == "qualified"
+
+    third = await book(db, org, lead, home, at(11))
+    await run(owner, "UPDATE leads SET status = 'nurturing' WHERE id = :l", l=lead)
+    await cancel(third)
+    assert await status() == "nurturing"  # a status set by a person is kept
+
+
 async def test_outcome_only_after_start(db, setup, owner):
     org, lead, home = setup
     visit = await book(db, org, lead, home, at(11))

@@ -217,6 +217,8 @@ async def finish_call(
     recording_path: str | None = None,
 ) -> Call:
     """Closes the call and writes its transcript once. A repeat changes nothing."""
+    from app.domain import summaries  # it imports Turn from here
+
     ended_at = require_aware(ended_at)
     if status not in ("completed", "failed"):
         raise DomainError("invalid_status", "A call ends as completed or failed.")
@@ -260,6 +262,7 @@ async def finish_call(
                 for seq, turn in enumerate(turns)
             ],
         )
+    await summaries.queue(connection, org_id, call_id, status, turns)
     if row.lead_id is not None:
         seconds = max(0, round((ended_at - row.started_at).total_seconds()))
         await record_activity(
@@ -332,7 +335,11 @@ async def record_tool_invocation(
 
 
 async def list_calls(
-    connection: AsyncConnection, org_id: UUID, limit: int = 50, cursor: str | None = None
+    connection: AsyncConnection,
+    org_id: UUID,
+    limit: int = 50,
+    cursor: str | None = None,
+    lead_id: UUID | None = None,
 ) -> CallPage:
     """Newest first. Pass next_cursor back to get the following page."""
     before_at = before_id = None
@@ -346,9 +353,13 @@ async def list_calls(
     limit = max(1, min(limit, MAX_PAGE))
     zone = await org_timezone(connection, org_id)
     after = "" if cursor is None else " AND (started_at, id) < (:at, :id)"
+    only = "" if lead_id is None else " AND lead_id = :lead"
     result = await connection.execute(
-        text(f"{_CALLS} WHERE org_id = :org{after} ORDER BY started_at DESC, id DESC LIMIT :limit"),
-        {"org": org_id, "at": before_at, "id": before_id, "limit": limit + 1},
+        text(
+            f"{_CALLS} WHERE org_id = :org{only}{after}"
+            " ORDER BY started_at DESC, id DESC LIMIT :limit"
+        ),
+        {"org": org_id, "lead": lead_id, "at": before_at, "id": before_id, "limit": limit + 1},
     )
     rows = result.all()
     more = len(rows) > limit

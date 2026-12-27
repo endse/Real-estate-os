@@ -328,7 +328,9 @@ async def test_booking_then_replay_and_a_taken_slot(db, org, owner):
     tools = await make_call(db, org, number())
     result = await agree_and_book(tools, "t1")
     reference = result["reference"]
+    assert "Ask for it" in result["next"]  # nobody knows their name yet
     assert result == {
+        "next": result["next"],
         "booked": True,
         "reference": reference,
         "reference_spoken": " ".join(reference.replace("-", "")),

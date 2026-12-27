@@ -1,0 +1,217 @@
+// JSON shapes of the CRM API (services/backend/app/api and app/domain).
+
+export type Role = "admin" | "sales";
+
+export interface Me {
+  user: { id: string; email: string; full_name: string };
+  role: Role;
+  org_name: string;
+  timezone: string;
+}
+
+export interface User {
+  id: string;
+  full_name: string;
+  role: Role;
+  active: boolean;
+}
+
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export const LEAD_STATUSES = [
+  "new",
+  "contacted",
+  "qualified",
+  "visit_scheduled",
+  "nurturing",
+  "converted",
+  "lost",
+  "do_not_contact",
+] as const;
+export type LeadStatus = (typeof LEAD_STATUSES)[number];
+
+export type PropertyType = "apartment" | "builder_floor" | "villa" | "plot";
+export type Purpose = "live_in" | "investment";
+
+export interface Requirements {
+  city: string | null;
+  locality: string | null;
+  property_type: PropertyType | null;
+  bhk: number | null;
+  budget_min_inr: number | null;
+  budget_max_inr: number | null;
+  purpose: Purpose | null;
+  timeline: string | null;
+  notes: string | null;
+}
+
+export interface FieldSource {
+  source: "ai_call" | "user" | "system";
+  call_id: string | null;
+  at: string;
+}
+
+export interface Lead extends Requirements {
+  id: string;
+  customer_id: string;
+  phone_e164: string;
+  name: string | null;
+  do_not_contact_at: string | null;
+  assigned_user_id: string | null;
+  source: string;
+  status: LeadStatus;
+  field_sources: Partial<Record<keyof Requirements | "name", FieldSource>>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Activity {
+  id: number;
+  actor_type: "user" | "ai" | "system";
+  actor_user_id: string | null;
+  kind: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface LeadCall {
+  id: string;
+  direction: "inbound" | "outbound";
+  status: string;
+  end_reason: string | null;
+  started_at: string;
+  ended_at: string | null;
+  has_recording: boolean;
+}
+
+export interface Visit {
+  id: string;
+  lead_id: string;
+  property_id: string;
+  property_name: string;
+  assigned_user_id: string;
+  assigned_user_name: string;
+  starts_at: string;
+  ends_at: string;
+  status: "booked" | "cancelled" | "attended" | "no_show";
+  reference: string;
+}
+
+export interface Slot {
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface Followup {
+  id: string;
+  lead_id: string;
+  call_id: string | null;
+  kind: "human_requested" | "confirm_details" | "callback";
+  reason: string;
+  due_at: string;
+  status: string;
+  overdue: boolean;
+  customer_name?: string | null;
+  customer_phone?: string;
+}
+
+export interface LeadDetail {
+  lead: Lead;
+  timeline: Activity[];
+  calls: LeadCall[];
+  visits: Visit[];
+  followups: Followup[];
+}
+
+export interface Property {
+  id: string;
+  external_ref: string;
+  name: string;
+  city: string;
+  locality: string;
+  property_type: PropertyType;
+  bhk: number | null;
+  carpet_area_sqft: number | null;
+  price_inr: number;
+  price_verified_at: string | null;
+  possession: string | null;
+  published: boolean;
+  available: boolean;
+}
+
+export interface Match {
+  property: Property;
+  price_verified: boolean;
+  reasons: string[];
+}
+
+export interface Matches {
+  results: Match[];
+  closest: Match | null;
+}
+
+export interface Evidence {
+  quote: string;
+  turn: number;
+}
+
+export interface Summary {
+  status: "pending" | "done" | "failed" | "skipped";
+  text: string | null;
+  interest: "hot" | "warm" | "cold" | "unknown" | null;
+  next_step: string | null;
+  requirements: (Evidence & { field: string; value: string | number | null })[] | null;
+  objections: (Evidence & { text: string })[] | null;
+  updated_at: string | null;
+}
+
+export interface Turn {
+  speaker: "caller" | "agent";
+  text: string;
+  start_ms: number | null;
+}
+
+export interface CallItem extends LeadCall {
+  lead_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  metrics: { errors?: string[] } | null;
+  /** Absent until the API provides summaries. */
+  summary?: Summary | null;
+}
+
+export interface CallDetail extends CallItem {
+  transcript: Turn[];
+}
+
+export interface Counts {
+  calls: number;
+  new_leads: number;
+  visits_booked: number;
+}
+
+export interface Dashboard {
+  today: Counts;
+  last_7_days: Counts;
+  open_followups: number;
+  overdue_followups: number;
+  leads_by_status: Partial<Record<LeadStatus, number>>;
+  upcoming_visits: Visit[];
+  recent_calls: CallItem[];
+}
+
+export interface RowError {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface ImportResult {
+  dry_run: boolean;
+  rows: number;
+  created: number;
+  updated: number;
+}

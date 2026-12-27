@@ -1,4 +1,4 @@
-"""Call records and their recordings, read only."""
+"""Call records, their summaries and their recordings."""
 
 from pathlib import Path
 from typing import Annotated
@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.deps import Db, SignedIn
 from app.api.leads import PageSize, actor, in_org_time
-from app.domain import calls
+from app.domain import calls, summaries
 from app.domain.common import NotFound, record_audit
 
 router = APIRouter(prefix="/api/calls")
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/calls")
 async def _with_customers(
     connection: AsyncConnection, org_id: UUID, found: list[calls.Call]
 ) -> list[dict]:
-    """The calls as dicts, with the customer's name and number and whether there is a recording."""
+    """The calls as dicts, with the customer, the summary and whether there is a recording."""
     rows = await connection.execute(
         text("SELECT id, name, phone_e164 FROM customers WHERE org_id = :org AND id = ANY(:ids)"),
         {"org": org_id, "ids": [call.customer_id for call in found if call.customer_id]},
@@ -35,6 +35,7 @@ async def _with_customers(
             {"org": org_id, "ids": [call.id for call in found]},
         )
     )
+    summarised = await summaries.for_calls(connection, org_id, [call.id for call in found])
     items = []
     for call in found:
         customer = customers.get(call.customer_id)
@@ -45,10 +46,21 @@ async def _with_customers(
             {
                 **data,
                 "has_recording": call.id in recorded,
+                "summary": await in_org_time(connection, org_id, summarised.get(call.id)),
                 "customer_name": customer.name if customer else None,
                 "customer_phone": customer.phone_e164 if customer else None,
             }
         )
+    return items
+
+
+async def list_items(
+    connection: AsyncConnection, org_id: UUID, found: list[calls.Call]
+) -> list[dict]:
+    """Calls as a list shows them: only a single call carries its transcript."""
+    items = await _with_customers(connection, org_id, found)
+    for item in items:
+        del item["transcript"]
     return items
 
 
@@ -58,19 +70,28 @@ async def list_calls(
     db: Db,
     cursor: Annotated[str | None, Query(max_length=200)] = None,
     limit: PageSize = 50,
+    lead_id: UUID | None = None,
 ) -> dict:
     async with db.tenant(user.org_id) as connection:
-        page = await calls.list_calls(connection, user.org_id, limit=limit, cursor=cursor)
-        items = await _with_customers(connection, user.org_id, page.items)
-    for item in items:
-        # Only a single call carries its transcript.
-        del item["transcript"]
+        page = await calls.list_calls(
+            connection, user.org_id, limit=limit, cursor=cursor, lead_id=lead_id
+        )
+        items = await list_items(connection, user.org_id, page.items)
     return {"items": items, "next_cursor": page.next_cursor}
 
 
 @router.get("/{call_id}")
 async def get_call(call_id: UUID, user: SignedIn, db: Db) -> dict:
     async with db.tenant(user.org_id) as connection:
+        call = await calls.get_call(connection, user.org_id, call_id)
+        return (await _with_customers(connection, user.org_id, [call]))[0]
+
+
+@router.post("/{call_id}/summary/retry")
+async def retry_summary(call_id: UUID, user: SignedIn, db: Db) -> dict:
+    """The call as it now is, its summary pending again."""
+    async with db.tenant(user.org_id) as connection:
+        await summaries.retry(connection, user.org_id, call_id)
         call = await calls.get_call(connection, user.org_id, call_id)
         return (await _with_customers(connection, user.org_id, [call]))[0]
 

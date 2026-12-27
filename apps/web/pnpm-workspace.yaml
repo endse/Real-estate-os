@@ -1,0 +1,4 @@
+# apps/web is its own pnpm root. Neither package needs its install script.
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
