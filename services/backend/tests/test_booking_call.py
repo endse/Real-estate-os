@@ -125,6 +125,12 @@ def tomorrow() -> str:
     return (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1)).date().isoformat()
 
 
+async def speak(line) -> None:
+    for frame in frames(silence(400) + voice(300) + silence(400)):
+        await line.send(json.dumps(media_in(frame)))
+    await asyncio.sleep(0.1)
+
+
 async def qualify_and_book(line, model: Model, **extra) -> dict:
     saved = await model.tool(
         "save_caller_details",
@@ -141,9 +147,7 @@ async def qualify_and_book(line, model: Model, **extra) -> dict:
     visit = {"property_id": ref, "starts_at": slots["slots"][0]["starts_at"]}
     asked = await model.tool("book_visit", **visit, caller_confirmed=True)
     assert asked["booked"] is False and asked["read_back"]
-    for frame in frames(silence(400) + voice(300) + silence(400)):  # the caller says yes
-        await line.send(json.dumps(media_in(frame)))
-    await asyncio.sleep(0.1)
+    await speak(line)  # the caller says yes
     booked = await model.tool("book_visit", **visit, caller_confirmed=True)
     assert booked["booked"] is True
     return booked
@@ -161,6 +165,7 @@ async def test_a_call_that_books_a_visit_is_stored_whole(db, make_org, owner, tm
                 assert "this call is recorded" in json.dumps(setup)
                 model = Model(vendor)
                 await model.say("agent", "Namaste")
+                await speak(phone)
                 await model.say("caller", "Pune mein 2 BHK chahiye")
                 booked = await qualify_and_book(phone, model)
                 await model.say("agent", f"Booked, {booked['reference']}")

@@ -191,12 +191,44 @@ async def test_each_turn_keeps_the_time_it_started(tmp_path):
         await call.agent(base.Transcript("agent", "Nam"))
         call.clock.advance(1)
         await call.agent(base.Transcript("agent", "aste"))
+        await call.caller(voice(500))
         await call.agent(base.Transcript("caller", "98123 45678"))
     [(reason, metrics, turns)] = saved
-    assert turns == [("agent", "Namaste", 1500), ("caller", "98123 45678", 2500)]
+    assert turns == [("agent", "Namaste", 1500), ("caller", "98123 45678", 3000)]
     assert reason == "caller_hangup" and metrics["errors"] == []
     assert metrics["interruptions_at_s"] == [] and "tool_ms" in metrics
     assert not (tmp_path / "calls").exists()
+
+
+async def test_words_the_model_imagined_on_a_silent_line_are_not_acted_on(tmp_path):
+    async def act(call, call_id, name):
+        await call.agent(base.ToolCall(call_id, name, {"city": "Pune"}))
+        return dict(call.provider.results)[call_id]
+
+    async with Call(tmp_path) as call:
+        await call.caller(voice(500) + silence(400))
+        call.clock.advance(3)  # transcripts trail the speech
+        await call.agent(base.Transcript("caller", "Hello"))
+        assert "results" in await act(call, "c1", "search_properties")
+        call.clock.advance(6)
+        await call.agent(base.Transcript("caller", "Mera budget"))
+        await call.agent(base.Transcript("caller", " pachas lakh"))
+        assert "did not say that" in (await act(call, "c2", "search_properties"))["error"]
+        assert (await act(call, "c3", "book_visit"))["booked"] is False
+        await call.caller(voice(500) + silence(400))
+        assert "results" in await act(call, "c4", "search_properties")
+    assert call.log()["errors"] == ["caller words without any sound"]
+
+
+async def test_a_quiet_caller_can_always_opt_out(tmp_path):
+    class Tools(ToolRegistry):
+        def execute(self, name, arguments, call_id=None):
+            return {"recorded": True}
+
+    async with Call(tmp_path, tools=Tools()) as call:
+        await call.agent(base.Transcript("caller", "Do not call me again"))
+        await call.agent(base.ToolCall("c1", "stop_contact", {}))
+        assert dict(call.provider.results)["c1"] == {"recorded": True}
 
 
 @pytest.mark.parametrize("database_works", [True, False])
@@ -345,6 +377,43 @@ async def test_agent_carries_on_after_noise_cuts_it_off(tmp_path):
         call.clock.advance(5)
         await settle()
         assert len(call.provider.instructions) == 1
+
+
+async def test_an_introduction_the_caller_talked_over_is_given_again(tmp_path):
+    saved = []
+
+    async def save(end_reason, metrics, *rest):
+        saved.append(metrics)
+
+    async def quiet(call):
+        for _ in range(3):
+            call.clock.advance(1)
+            await settle()
+
+    provider = FakeProvider(emits_interrupted=True)
+    args = {"save": save}
+    async with Call(tmp_path, provider, session_args=args, record_calls=True) as call:
+        await call.agent(base.AudioOut(voice(3000)))
+        await call.agent(base.Transcript("agent", "I am Nira, the AI assistant, this is recorded"))
+        await call.agent(base.Interrupted())
+        await call.agent(base.Transcript("caller", "Hello?"))
+        await call.agent(base.Transcript("agent", "Haan ji, boliye"))
+        await quiet(call)
+        [asked] = call.provider.instructions
+        assert "AI assistant and that this call is recorded" in asked
+        await call.agent(base.Transcript("agent", "Main Nira, एआई असिस्टेंट; call record ho rahi hai"))
+        await quiet(call)
+        assert len(call.provider.instructions) == 1
+    assert saved[0]["introduced"] is True
+
+
+async def test_a_complete_introduction_is_not_repeated(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.agent(base.Transcript("agent", "Namaste, main Nira, AI assistant"))
+        call.clock.advance(5)
+        await settle()
+        assert call.provider.instructions == []
 
 
 async def test_agent_waits_when_the_caller_really_spoke(tmp_path):

@@ -108,9 +108,11 @@ async def test_setup_message_and_auth():
                                 "name": "find_units",
                                 "description": "Find units",
                                 "parameters": {"type": "object", "properties": {}},
+                                "strict": False,
                             }
                         ],
                         "tool_choice": "auto",
+                        "reasoning": {"effort": "low"},
                     },
                 },
             },

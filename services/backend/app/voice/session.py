@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -38,11 +39,31 @@ RESUME_INSTRUCTION = (
     " pick up naturally, such as 'haan ji, main keh rahi thi', and finish your last point briefly."
 )
 RECORDING_NOTICE = "Also mention, in a few natural words, that this call is recorded."
+# Every caller must hear that this is an AI and, if so, that the call is recorded, even if they
+# talked over the greeting.
+SAYS_AI = re.compile(r"\bA\.?I\b|एआई|ए\.? ?आई", re.IGNORECASE)
+SAYS_RECORDED = re.compile(r"record|रिकॉर्ड|रिकार्ड|रेकॉर्ड|रिकोर्ड", re.IGNORECASE)
+DISCLOSE_AFTER_S = 0.8
+DISCLOSE_TRIES = 3
+DISCLOSE_INSTRUCTION = (
+    "[System note, not the caller] The caller has not yet heard your full introduction. Now say, in"
+    " one short friendly sentence, that you are the AI assistant{recorded}. Then stop and listen."
+)
 
 SaveCall = Callable[
     [str, dict, dict | None, list[tuple[str, str, int | None]], str | None], Awaitable[None]
 ]
 """Stores (end_reason, metrics, usage, turns, recording_path). Raises if it could not."""
+
+
+# A model can "hear" words on a silent line. Transcripts trail the speech, so allow for that.
+UNHEARD_GRACE_S = 5.0
+UNHEARD_ERROR = "caller words without any sound"
+UNHEARD_RESULT = {
+    "error": "The line was silent: the caller did not say that. Do not use it. Ask them again."
+}
+# What must never wait for a detector that may have missed a quiet caller.
+ALWAYS_ALLOWED = {"end_call", "request_human", "stop_contact"}
 
 
 class CallSession:
@@ -94,6 +115,12 @@ class CallSession:
         self._hangup_requested_at: float | None = None
         self._quiet_since: float | None = None
         self._cut_off_at: float | None = None
+        self._heard_at: float | None = None
+        self._unheard = False
+        self._intro = ""  # what the agent has said, until it has introduced itself
+        self._disclosed = False
+        self._disclose_tries = 0
+        self._silent_since: float | None = None
 
     async def run(self) -> str:
         """Run the call to its end and return why it ended."""
@@ -188,7 +215,9 @@ class CallSession:
             self._recorder.caller(pcm, now)
         for event in self._vad.process(pcm, now):
             self._barged = False
+            self._heard_at = now
             if isinstance(event, SpeechStart):
+                self._unheard = False
                 self.metrics.caller_speech_start(event.at)
                 if caller_spoke := getattr(self._tools, "caller_spoke", None):
                     caller_spoke()
@@ -211,6 +240,7 @@ class CallSession:
 
     async def _interrupt(self) -> None:
         await self.pacer.flush()
+        self._intro = ""  # some of it was never heard
         now = self._clock()
         self.metrics.agent_flushed(now)
         if self._recorder:
@@ -241,6 +271,9 @@ class CallSession:
         elif isinstance(event, base.Transcript):
             if event.speaker == "caller":
                 self._cut_off_at = None
+                self._check_heard(event.text)
+            elif not self._disclosed:
+                self._intro += event.text
             at_ms = round((self._clock() - self._started_at) * 1000)
             self._log.transcript(event.speaker, event.text, at_ms)
         elif isinstance(event, base.ProviderError):
@@ -266,7 +299,18 @@ class CallSession:
             self._tool_tasks.add(task)
             task.add_done_callback(self._tool_tasks.discard)
 
+    def _check_heard(self, text: str) -> None:
+        if self._unheard or not text.strip() or self._vad.speaking:
+            return
+        if self._heard_at is None or self._clock() - self._heard_at > UNHEARD_GRACE_S:
+            self._unheard = True
+            logger.warning("call %s: %s", self._log.call_id, UNHEARD_ERROR)
+            self._log.errors.append(UNHEARD_ERROR)
+
     async def _execute(self, call: base.ToolCall) -> dict:
+        if self._unheard and call.name not in ALWAYS_ALLOWED:
+            refused = {"booked": False} if call.name == "book_visit" else {}
+            return {**UNHEARD_RESULT, **refused}
         execute = self._tools.execute
         if inspect.iscoroutinefunction(execute):
             return await execute(call.name, call.arguments, call.call_id)
@@ -323,7 +367,32 @@ class CallSession:
             ):
                 self._cut_off_at = None
                 await self._provider.send_instruction(RESUME_INSTRUCTION)
+            await self._disclose(now)
             await asyncio.sleep(TICK_S)
+
+    async def _disclose(self, now: float) -> None:
+        """Once both sides are quiet, check the introduction was heard; if not, ask for it."""
+        if self._disclosed or not self._intro:
+            return
+        if self.pacer.is_speaking or self._vad.speaking or self._tool_tasks:
+            self._silent_since = None
+            return
+        if self._silent_since is None:
+            self._silent_since = now
+        recorded = self._recorder is not None
+        if SAYS_AI.search(self._intro) and (not recorded or SAYS_RECORDED.search(self._intro)):
+            self._disclosed = True
+        elif (
+            now - self._silent_since >= DISCLOSE_AFTER_S
+            and self._disclose_tries < DISCLOSE_TRIES
+            and self._hangup_requested_at is None
+            and self._provider.capabilities.emits_interrupted
+        ):
+            self._disclose_tries += 1
+            self._intro = ""
+            self._silent_since = None
+            also = " and that this call is recorded" if recorded else ""
+            await self._provider.send_instruction(DISCLOSE_INSTRUCTION.format(recorded=also))
 
     async def _cleanup(self, tasks: dict[str, asyncio.Task]) -> None:
         self._ending = True
@@ -354,6 +423,7 @@ class CallSession:
                 **summary,
                 "interruptions_at_s": self._log.interruptions,
                 "errors": self._log.errors,
+                "introduced": self._disclosed,
             }
             try:
                 await self._save(end_reason, metrics, self._log.usage, self._log.turns(), recording)

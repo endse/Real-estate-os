@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     gpt_live_backend_model: str = "gpt-6-luna"
 
     gemini_api_key: SecretStr | None = None
-    gemini_live_model: str = "gemini-live-1"
+    gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Sulafat"
     gemini_live_language: str = "hi-IN"
     gemini_live_silence_ms: int = 500

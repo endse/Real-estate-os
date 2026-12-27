@@ -306,6 +306,9 @@ class GptLiveProvider(WebsocketProvider):
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.parameters,
+                # Strict is the default and makes the model fill every field, so it invents
+                # details the caller never gave.
+                "strict": False,
             }
             for tool in config.tools
         ]
@@ -332,6 +335,7 @@ class GptLiveProvider(WebsocketProvider):
                     "instructions": config.backend_instructions,
                     "tools": tools,
                     "tool_choice": "auto",
+                    "reasoning": {"effort": "low"},  # the caller is waiting
                 },
             },
         }
