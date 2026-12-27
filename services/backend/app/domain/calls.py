@@ -217,13 +217,15 @@ async def finish_call(
     recording_path: str | None = None,
 ) -> Call:
     """Closes the call and writes its transcript once. A repeat changes nothing."""
-    from app.domain import summaries  # it imports Turn from here
+    from app.domain import callbacks, summaries  # summaries imports Turn from here
 
     ended_at = require_aware(ended_at)
     if status not in ("completed", "failed"):
         raise DomainError("invalid_status", "A call ends as completed or failed.")
     if any(turn.speaker not in ("caller", "agent") for turn in turns):
         raise DomainError("invalid_speaker", "The speaker must be caller or agent.")
+    # An outbound callback locks its customer and lead before the call row.
+    callback = await callbacks.lock_for_call(connection, org_id, call_id)
     row = await _row(connection, call_id, lock=True)
     if row.status != "in_progress":
         return await get_call(connection, org_id, call_id)
@@ -263,6 +265,9 @@ async def finish_call(
             ],
         )
     await summaries.queue(connection, org_id, call_id, status, turns)
+    if callback:
+        spoke = any(turn.speaker == "caller" and turn.text.strip() for turn in turns)
+        await callbacks.call_finished(connection, org_id, *callback, spoke, ended_at)
     if row.lead_id is not None:
         seconds = max(0, round((ended_at - row.started_at).total_seconds()))
         await record_activity(

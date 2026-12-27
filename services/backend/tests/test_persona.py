@@ -49,3 +49,17 @@ def test_nothing_known_is_said_plainly(tmp_path):
         "instructions): nothing"
         in build_session_config(settings(tmp_path), [], context=context).live_instructions
     )
+
+
+def test_an_outbound_call_uses_the_outbound_greeting_and_section(tmp_path):
+    context = CallContext("Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5), outbound=True)
+    config = build_session_config(settings(tmp_path), [], "Extra line.", context=context)
+    assert config.greeting_instruction.startswith("You called this person")
+    assert "Asha, the AI assistant of Skyline Homes" in config.greeting_instruction
+    assert config.greeting_instruction.endswith(" Extra line.")
+    assert "You are Asha, the AI phone assistant" in config.live_instructions
+    section = config.live_instructions.split("# This call: you rang them")[1]
+    assert "Skyline Homes enquiry form" in section and "$" not in section
+    inbound = CallContext("Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5))
+    plain = build_session_config(settings(tmp_path), [], context=inbound)
+    assert "you rang them" not in plain.live_instructions

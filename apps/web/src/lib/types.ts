@@ -215,3 +215,63 @@ export interface ImportResult {
   created: number;
   updated: number;
 }
+
+export type CallbackStatus =
+  | "queued"
+  | "dialing"
+  | "in_call"
+  | "done"
+  | "blocked"
+  | "cancelled"
+  | "unreached";
+
+export interface CallbackAttempt {
+  status: "dialing" | "answered" | "completed" | "busy" | "no_answer" | "failed" | "unknown";
+  started_at: string;
+  call_id: string | null;
+}
+
+export interface Callback {
+  id: string;
+  status: CallbackStatus;
+  reason: string | null;
+  enquired_at: string;
+  next_attempt_at: string | null;
+  attempts: CallbackAttempt[];
+}
+
+export interface EnquiryForm {
+  key: string;
+  name: string;
+  consent_text: string;
+  active: boolean;
+}
+
+export interface CallbackApproval {
+  kind: "operator" | "dev";
+  reference: string;
+  approved_by: string;
+  valid_from: string;
+  valid_until: string;
+}
+
+export interface CallbackSettings {
+  mode: "off" | "dev" | "test" | "live";
+  enabled: boolean;
+  caller_id: string | null;
+  opens: string;
+  closes: string;
+  /** 0 is Monday. */
+  weekdays: number[];
+  consent_days: number;
+  max_attempts: number;
+  max_concurrent: number;
+  approval: CallbackApproval | null;
+  forms: EnquiryForm[];
+}
+
+/** What a visitor to the public form is shown. */
+export interface PublicForm {
+  org_name: string;
+  consent_text: string;
+}

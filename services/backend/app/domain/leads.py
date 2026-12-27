@@ -533,7 +533,8 @@ async def mark_do_not_contact(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Flags the customer, closes their open leads to contact and suppresses pending callbacks."""
+    """Flags the customer, closes their open leads to contact and cancels pending callbacks,
+    both the automatic ones and those left for a person."""
     params = {"org": org_id, "customer": customer_id}
     flagged = await connection.execute(
         text(
@@ -560,4 +561,13 @@ async def mark_do_not_contact(
             " (SELECT id FROM leads WHERE org_id = :org AND customer_id = :customer)"
         ),
         params,
+    )
+    await connection.execute(
+        text(
+            "UPDATE callbacks SET status = 'cancelled', reason = 'do_not_contact',"
+            " next_attempt_at = NULL, claimed_until = NULL, updated_at = :now"
+            " WHERE org_id = :org AND customer_id = :customer"
+            " AND status IN ('queued', 'dialing', 'in_call')"
+        ),
+        {**params, "now": now or datetime.now(UTC)},
     )

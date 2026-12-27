@@ -1,4 +1,4 @@
-import { id } from "./fixtures";
+import { callback, FORM_KEY, id } from "./fixtures";
 import { expect, test } from "./mock";
 
 const SCREENS = [
@@ -11,11 +11,14 @@ const SCREENS = [
   ["call-warning", `/calls/${id(5, 2)}`, "Call with प्रिया सिंह"],
   ["properties", "/properties", "Properties"],
   ["visits", "/visits", "Visits"],
+  ["enquire", `/enquire/${FORM_KEY}`, "Aravalli Homes"],
+  ["settings", "/settings", "Settings"],
 ] as const;
 
 for (const width of [1440, 375]) {
   for (const [name, path, heading] of SCREENS) {
-    test(`${name} at ${width}px has no horizontal scroll`, async ({ page }) => {
+    test(`${name} at ${width}px has no horizontal scroll`, async ({ page, mock }) => {
+      mock.callbacks = [callback()];
       await page.setViewportSize({ width, height: width === 375 ? 760 : 900 });
       await page.goto(path);
       await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();

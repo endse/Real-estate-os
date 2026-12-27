@@ -138,3 +138,38 @@ async def test_unreachable_database_is_friendly(capsys):
     assert await cli.run(args, owner_url=url) == 1
     error = capsys.readouterr().err
     assert "database problem" in error and "hidden-password" not in error
+
+
+async def test_record_approval_stores_it_and_sets_the_caller_id(owner, capsys):
+    slug, _, args = new_org_args()
+    assert await run(args) == 0
+    approval = [
+        "record-approval",
+        "--org",
+        slug,
+        "--caller-id",
+        "080 4711 1222",
+        "--reference",
+        "OP-7",
+        "--approved-by",
+        "Asha",
+        "--valid-until",
+    ]
+    assert await run([*approval, "2999-12-31"]) == 0
+    assert await run([*approval, "2999-12-31", "--kind", "dev"]) == 0
+    async with owner.connect() as connection:
+        found = await connection.execute(
+            text(
+                "SELECT a.kind, a.caller_id, a.valid_until, s.caller_id, s.enabled"
+                " FROM callback_approvals a JOIN callback_settings s USING (org_id)"
+                " JOIN organizations o ON o.id = a.org_id WHERE o.slug = :s ORDER BY a.kind"
+            ),
+            {"s": slug},
+        )
+        dev, operator = found.all()
+    assert (dev[0], operator[0]) == ("dev", "operator")
+    assert operator[1] == operator[3] == "+918047111222" and operator[4] is False
+    assert operator[2].isoformat() == "2999-12-31T18:30:00+00:00"  # midnight in India
+    for bad, message in (("2001-01-01", "past"), ("soon", "YYYY-MM-DD")):
+        assert await run([*approval, bad]) == 1
+        assert message in capsys.readouterr().err

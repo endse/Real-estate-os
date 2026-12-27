@@ -1,0 +1,170 @@
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useState } from "react";
+import { api, ApiError } from "@/lib/api";
+import { dateTime } from "@/lib/format";
+import { POLL_MS } from "@/lib/queries";
+import { useMe } from "@/lib/session";
+import type { Callback, CallbackAttempt, CallbackStatus } from "@/lib/types";
+import { Badge, type Tone } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card } from "./ui/card";
+import { Confirm } from "./ui/dialog";
+import { ErrorNote } from "./ui/states";
+
+const STATUS: Record<CallbackStatus, [string, Tone]> = {
+  queued: ["Waiting to call", "accent"],
+  dialing: ["Calling now", "accent"],
+  in_call: ["On the call now", "accent"],
+  done: ["Spoke with the customer", "good"],
+  blocked: ["The AI will not call", "warn"],
+  cancelled: ["Cancelled", "neutral"],
+  unreached: ["Could not reach them", "warn"],
+};
+
+const OPEN = new Set<CallbackStatus>(["queued", "dialing", "in_call"]);
+
+const REASONS: Record<string, string> = {
+  mode_off: "AI calling is switched off on this system.",
+  not_enabled: "AI callbacks are switched off for your organisation, or no calling number is set.",
+  no_approval: "There is no valid approval to make AI calls from your number.",
+  no_consent: "There is no record that this person agreed to be called.",
+  do_not_contact: "This customer asked not to be contacted. Do not call or message them.",
+  not_test_number: "The system is in test mode and this number is not on the test list.",
+  foreign_number: "The AI calls only Indian phone numbers, and this is not one.",
+  consent_expired: "Too long has passed since the enquiry, so their consent to an AI call ran out.",
+  lead_closed: "This lead is closed.",
+  already_spoken: "There has already been a conversation with them since this enquiry.",
+  attempts_used: "The limit on call attempts for this customer has been reached.",
+};
+
+function reasonText(callback: Callback): string | null {
+  if (callback.status !== "blocked" && callback.status !== "cancelled") return null;
+  const known = callback.reason && Object.hasOwn(REASONS, callback.reason);
+  if (known) return REASONS[callback.reason!];
+  return callback.status === "cancelled"
+    ? "This callback was cancelled."
+    : "The AI cannot make this call. Check the lead before contacting them yourself.";
+}
+
+const ATTEMPTS: Record<CallbackAttempt["status"], string> = {
+  dialing: "Calling",
+  answered: "Answered",
+  completed: "Completed",
+  busy: "Line busy",
+  no_answer: "No answer",
+  failed: "Call failed",
+  unknown: "Result not known",
+};
+
+function Item({ item, onCancel }: { item: Callback; onCancel: () => void }) {
+  const { zone } = useMe();
+  const [label, tone] = STATUS[item.status] ?? ["Status not known", "neutral"];
+  const reason = reasonText(item);
+  return (
+    <li className="py-2.5 first:pt-0 last:pb-0">
+      <p className="flex flex-wrap items-center gap-2">
+        <Badge tone={tone}>{label}</Badge>
+        <span className="text-xs text-stone-600">Enquired {dateTime(item.enquired_at, zone)}</span>
+      </p>
+      {reason && <p className="mt-1">{reason}</p>}
+      {item.status === "queued" && item.next_attempt_at && (
+        <p className="mt-1">Next attempt: {dateTime(item.next_attempt_at, zone)}</p>
+      )}
+      {item.attempts.length > 0 && (
+        <ul aria-label="Call attempts" className="mt-1">
+          {item.attempts.map((attempt, index) => (
+            <li key={index} className="flex flex-wrap gap-x-2">
+              <span>{dateTime(attempt.started_at, zone)}</span>
+              <span>{ATTEMPTS[attempt.status] ?? "Result not known"}</span>
+              {attempt.call_id && (
+                <Link href={`/calls/${attempt.call_id}`} className="link">
+                  Open the call
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {item.status === "queued" && (
+        <Button variant="danger" className="mt-2" onClick={onCancel}>
+          Cancel callback
+        </Button>
+      )}
+    </li>
+  );
+}
+
+/** Shows nothing for a lead without callbacks. Its failures stay inside its own card. */
+export function CallbackCard({ leadId }: { leadId: string }) {
+  const client = useQueryClient();
+  const key = ["callbacks", leadId];
+  const callbacks = useQuery({
+    queryKey: key,
+    queryFn: () => api<{ items: Callback[] }>(`/leads/${leadId}/callbacks`),
+    refetchInterval: (q) =>
+      q.state.data?.items?.some((item) => OPEN.has(item.status)) ? POLL_MS : false,
+  });
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const cancel = useMutation({
+    mutationFn: (id: string) => api<Callback>(`/callbacks/${id}/cancel`, { method: "POST" }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: key });
+      setCancelling(null);
+    },
+    onError: async (error) => {
+      if (!(error instanceof ApiError) || error.status !== 409) return;
+      await client.invalidateQueries({ queryKey: key });
+      setCancelling(null);
+      setNotice(
+        "It was not cancelled: the call had already started or the callback had ended. " +
+          "The status shown here has been refreshed.",
+      );
+    },
+  });
+  const items = callbacks.data?.items ?? [];
+  if (!items.length && !callbacks.error) return null;
+
+  return (
+    <Card title="AI callback">
+      <ErrorNote
+        error={callbacks.error && "The callback status could not be loaded."}
+        retry={() => void callbacks.refetch()}
+      />
+      {notice && (
+        <p role="alert" className="mb-2 text-amber-900">
+          {notice}
+        </p>
+      )}
+      <ul className="divide-y divide-stone-200">
+        {items.map((item) => (
+          <Item
+            key={item.id}
+            item={item}
+            onCancel={() => {
+              cancel.reset();
+              setNotice("");
+              setCancelling(item.id);
+            }}
+          />
+        ))}
+      </ul>
+      {cancelling && (
+        <Confirm
+          title="Cancel this callback?"
+          confirmLabel="Yes, cancel the callback"
+          danger
+          busy={cancel.isPending}
+          error={cancel.error}
+          onClose={() => setCancelling(null)}
+          onConfirm={() => cancel.mutate(cancelling)}
+        >
+          <p>The AI will not call for this enquiry.</p>
+        </Confirm>
+      )}
+    </Card>
+  );
+}

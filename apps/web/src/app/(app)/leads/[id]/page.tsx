@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import { CallbackCard } from "@/components/callbacks";
 import { CallList } from "@/components/calls";
 import { FollowupList } from "@/components/followups";
 import { Badge } from "@/components/ui/badge";
@@ -484,6 +485,7 @@ export default function LeadPage() {
       <ErrorNote error={detail.error} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
         <div className="flex min-w-0 flex-col gap-4">
+          <CallbackCard leadId={lead.id} />
           <Card title="Follow-ups">
             <FollowupList items={followups} />
             <AddFollowup leadId={lead.id} />

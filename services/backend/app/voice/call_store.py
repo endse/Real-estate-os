@@ -10,10 +10,11 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.agent.persona import CallContext
 from app.db import Database
-from app.domain import calls, leads
+from app.domain import callbacks, calls, leads
 from app.domain.common import Actor, DomainError
 from app.domain.phones import normalize_phone
 from app.voice import exotel
@@ -42,6 +43,10 @@ class UnknownLine(Exception):
 
 class CallAlreadyEnded(Exception):
     """This telephony call was recorded before and is over."""
+
+
+class CallbackRefused(Exception):
+    """The callback attempt cannot be used. The call must never be treated as inbound."""
 
 
 @dataclass(frozen=True)
@@ -95,11 +100,9 @@ async def open_call(
 
     caller = _caller_number(start.from_number)
     async with database.tenant(org_id) as connection:
-        result = await connection.execute(
-            text("SELECT name, agent_name, timezone FROM organizations WHERE id = :org"),
-            {"org": org_id},
-        )
-        org = result.one()
+        # A call we placed that arrived without its token.
+        if start.call_sid and await callbacks.is_outbound_call(connection, org_id, start.call_sid):
+            raise CallbackRefused
         lead = None
         if caller:
             lead, _ = await leads.open_lead(connection, org_id, Actor("ai"), caller, "inbound_call")
@@ -120,11 +123,84 @@ async def open_call(
         if lead and lead_id is None:
             lead_id = (await calls.attach_lead(connection, org_id, call.id, lead.id)).lead_id
 
+        context = await _context(connection, org_id, lead, now)
+    return OpenedCall(org_id, call.id, lead_id, lead.id if lead else None, context)
+
+
+async def _context(
+    connection: AsyncConnection,
+    org_id: UUID,
+    lead: leads.Lead | None,
+    now: datetime,
+    *,
+    outbound: bool = False,
+) -> CallContext:
+    result = await connection.execute(
+        text("SELECT name, agent_name, timezone FROM organizations WHERE id = :org"),
+        {"org": org_id},
+    )
+    org = result.one()
     known = {}
     if lead:
         known = {name: v for name in _KNOWN_FIELDS if (v := getattr(lead, name)) is not None}
-    context = CallContext(org.agent_name, org.name, now.astimezone(ZoneInfo(org.timezone)), known)
-    return OpenedCall(org_id, call.id, lead_id, lead.id if lead else None, context)
+    local = now.astimezone(ZoneInfo(org.timezone))
+    return CallContext(org.agent_name, org.name, local, known, outbound)
+
+
+async def open_callback_call(
+    database: Database,
+    start: exotel.Start,
+    *,
+    token: str | None = None,
+    dev_line: str | None = None,
+    telephony_provider: str,
+    voice_provider: str,
+    voice_model: str,
+    now: datetime,
+) -> OpenedCall:
+    """The answered outbound call: by its one-time token, or, for the dev phone only, the attempt
+    now ringing for the organisation of `dev_line`. The from and to numbers are never used."""
+    async with database.anonymous() as connection:
+        if dev_line is not None:
+            org_id = await connection.scalar(
+                text("SELECT org_for_line(:line)"), {"line": dialled_line(dev_line)}
+            )
+            found = (org_id, None) if org_id else None
+        else:
+            found = await callbacks.find_token(connection, token) if token else None
+    if found is None:
+        raise CallbackRefused
+    org_id, attempt_id = found
+    async with database.tenant(org_id) as connection:
+        if dev_line is not None:
+            attempt_id = await callbacks.ringing_attempt(connection, org_id, now)
+        callback = attempt_id and await callbacks.redeem(
+            connection, org_id, attempt_id, now, dev_only=dev_line is not None
+        )
+        if not callback:
+            raise CallbackRefused
+        sid = start.call_sid or start.stream_sid
+        call = await calls.start_call(
+            connection,
+            org_id,
+            telephony_provider,
+            sid,
+            "outbound",
+            voice_provider,
+            voice_model,
+            lead_id=callback.lead_id,
+            started_at=now,
+        )
+        if (call.status, call.direction, call.lead_id) != (
+            "in_progress",
+            "outbound",
+            callback.lead_id,
+        ):
+            raise CallbackRefused  # rolls back, leaving the token unused
+        await callbacks.link_call(connection, org_id, attempt_id, call.id, sid)
+        lead = await leads.get_lead(connection, org_id, callback.lead_id)
+        context = await _context(connection, org_id, lead, now, outbound=True)
+    return OpenedCall(org_id, call.id, lead.id, lead.id, context)
 
 
 async def save_call(

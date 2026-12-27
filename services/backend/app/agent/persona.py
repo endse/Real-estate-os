@@ -23,6 +23,8 @@ class CallContext:
     """In the organisation's timezone."""
     known: dict[str, Any] = field(default_factory=dict)
     """From earlier contact with this caller ID, such as name and budget. Never notes."""
+    outbound: bool = False
+    """We rang them, after their enquiry."""
 
 
 def build_session_config(
@@ -51,11 +53,16 @@ def build_session_config(
         text = (prompt_dir / f"{name}_{version}.md").read_text(encoding="utf-8")
         return Template(text).substitute(values).strip()
 
-    greeting = load("greeting")
+    live = load("live")
+    if context and context.outbound:
+        greeting = load("greeting_outbound")
+        live = f"{live}\n\n{load('outbound')}"
+    else:
+        greeting = load("greeting")
     if extra_greeting:
         greeting = f"{greeting} {extra_greeting}"
     return SessionConfig(
-        live_instructions=load("live"),
+        live_instructions=live,
         backend_instructions=load("backend"),
         greeting_instruction=greeting,
         tools=list(tools),

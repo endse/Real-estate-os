@@ -1,20 +1,23 @@
-"""Writes the summary of each finished call: uv run python -m app.worker.
+"""Background work: uv run python -m app.worker.
 
-The queue is the call_summaries table. No transaction is open while the model is working.
+Writes the summary of each finished call, and places enquiry callbacks unless OUTBOUND_MODE is off.
+The queues are tables. No transaction is open while the model or the phone company is working.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
 
 from app.db import Database
-from app.domain import calls, summaries
+from app.domain import callbacks, calls, summaries
 from app.settings import Settings, get_settings
 from app.summaries.client import OpenAISummarizer, Summarizer, SummaryError
 from app.summaries.evidence import verify
+from app.voice.dialler import DevDialler, Dialler, DialResult, ExotelDialler, config_problem
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +29,9 @@ BACKOFF_S = (5, 20, 60, 180)  # after the first, second, third and fourth failur
 VENDOR_LIMIT_S = 60.0
 LEASE_S = 120
 MAX_OUTAGE_WAIT_S = 30.0
+CALLBACK_IDLE_S = 2.0
+CALLBACK_LEASE_S = 60
+CALL_CHECK_S = 15
 
 
 class Worker:
@@ -116,6 +122,93 @@ class Worker:
             await summaries.fail(connection, org_id, call_id, attempts, code, retry_in)
 
 
+class CallbackWorker:
+    def __init__(
+        self,
+        database: Database,
+        dialler: Dialler,
+        config: callbacks.CallbackConfig,
+        max_call_seconds: int,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._db = database
+        self._dialler = dialler
+        self._config = config
+        self._max_call = timedelta(seconds=max_call_seconds)
+        self._now = now
+        self._wait = wait
+
+    async def run(self) -> None:
+        """Until cancelled."""
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._loop("callback dialling", self.dial_once))
+            group.create_task(self._loop("callback checking", self.check_once))
+
+    async def _loop(self, name: str, step: Callable[[], Awaitable[bool]]) -> None:
+        outage = 0.0
+        while True:
+            try:
+                worked = await step()
+            except Exception as error:
+                # The type only: database errors quote the values of the failed statement.
+                outage = min(outage * 2 or 1.0, MAX_OUTAGE_WAIT_S)
+                logger.error("%s: %s, waiting %.0f s", name, type(error).__name__, outage)
+                await self._wait(outage)
+                continue
+            outage = 0.0
+            if not worked:
+                await self._wait(CALLBACK_IDLE_S)
+
+    async def dial_once(self) -> bool:
+        """Takes at most one due callback. False if none was due."""
+        async with self._db.anonymous() as connection:
+            job = await callbacks.claim(connection, self._now(), CALLBACK_LEASE_S)
+        if job is None:
+            return False
+        org_id, callback_id = job
+        async with self._db.tenant(org_id) as connection:
+            dial = await callbacks.start_attempt(
+                connection, org_id, callback_id, self._config, self._now()
+            )
+        if dial is None:
+            return True
+        # The attempt is committed. If we die from here on it is never dialled again.
+        try:
+            result = await self._dialler.place(dial.phone, dial.caller_id, dial.token)
+        except Exception as error:
+            logger.error("attempt %s: %s", dial.attempt_id, type(error).__name__)
+            result = DialResult("unknown")
+        async with self._db.tenant(org_id) as connection:
+            await callbacks.record_dial(
+                connection,
+                org_id,
+                dial.attempt_id,
+                result.outcome,
+                result.provider_call_id,
+                self._now(),
+            )
+        logger.info("attempt %s: %s", dial.attempt_id, result.outcome)
+        return True
+
+    async def check_once(self) -> bool:
+        """Looks at no more than one open attempt. False if none was due."""
+        async with self._db.anonymous() as connection:
+            job = await callbacks.claim_open_attempt(connection, self._now(), CALL_CHECK_S)
+        if job is None:
+            return False
+        org_id, attempt_id = job
+        async with self._db.tenant(org_id) as connection:
+            sid = await callbacks.provider_call_to_check(connection, org_id, attempt_id)
+        status = await self._dialler.status(sid) if sid else None
+        async with self._db.tenant(org_id) as connection:
+            await callbacks.settle(
+                connection, org_id, attempt_id, status, self._now(), self._max_call
+            )
+        return True
+
+
 def _required(settings: Settings) -> tuple[str, str]:
     """(database URL, API key), or exits saying which is missing."""
     values = []
@@ -134,15 +227,31 @@ async def _serve(settings: Settings, url: str, key: str) -> None:
     try:
         async with httpx.AsyncClient() as http:
             logger.info("summary worker started, model %s", settings.summary_model)
-            await Worker(database, OpenAISummarizer(http, key, settings.summary_model)).run()
+            summariser = OpenAISummarizer(http, key, settings.summary_model)
+            async with asyncio.TaskGroup() as group:
+                group.create_task(Worker(database, summariser).run())
+                if settings.outbound_mode != "off":
+                    group.create_task(_callback_worker(settings, database, http).run())
     finally:
         await database.dispose()
+
+
+def _callback_worker(
+    settings: Settings, database: Database, http: httpx.AsyncClient
+) -> CallbackWorker:
+    dev = settings.outbound_mode == "dev"
+    dialler = DevDialler() if dev else ExotelDialler(http, settings)
+    config = callbacks.CallbackConfig(settings.outbound_mode, settings.test_numbers)
+    logger.info("callback worker started, mode %s", settings.outbound_mode)
+    return CallbackWorker(database, dialler, config, settings.max_call_seconds)
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = get_settings()
     url, key = _required(settings)
+    if settings.outbound_mode in ("test", "live") and (problem := config_problem(settings)):
+        raise SystemExit(f"{problem} Callbacks cannot start without it.")
     try:
         # Ctrl+C cancels the task, on Windows too.
         asyncio.run(_serve(settings, url, key))

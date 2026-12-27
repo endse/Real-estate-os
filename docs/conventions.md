@@ -16,7 +16,8 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Lint | `uv run ruff check . && uv run ruff format --check .` |
 | Voice gateway | `uv run uvicorn app.gateway:app --port 8090` |
 | CRM API | `uv run uvicorn app.api.main:app --port 8100` |
-| Summary worker | `uv run python -m app.worker` |
+| Worker (summaries, callbacks) | `uv run python -m app.worker` |
+| Allow callbacks | `uv run python -m app.cli record-approval --help` (see `docs/callbacks.md`) |
 | Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
 
 ## Rules
@@ -28,6 +29,7 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 - Settings come from environment variables through `app/settings.py`. Every new one goes in `.env.example`.
 - Time-dependent code takes an injectable clock, so tests do not sleep for real durations.
 - Tests never call real vendors. Use fakes that follow `docs/voice-protocols.md`.
+- Callbacks: read `docs/callbacks.md` first. The gateway, API and worker must run with the same `OUTBOUND_MODE`.
 
 ## Database
 - Schema: `migrations/versions/*.sql`. Never edit a migration that has been committed; add a new one.

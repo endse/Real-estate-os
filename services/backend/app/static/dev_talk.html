@@ -14,7 +14,7 @@
 <body>
 <h1>Dev phone</h1>
 <p>Acts as Exotel: your microphone is the caller. Headphones give the fairest test.</p>
-<button id="start">Start</button><button id="hangup" disabled>Hang up</button>
+<button id="start">Start</button><button id="answer" hidden>Answer callback</button><button id="hangup" disabled>Hang up</button>
 <p id="status">Idle</p>
 <meter id="level" min="0" max="1" value="0"></meter>
 <p id="error" role="alert"></p>
@@ -133,12 +133,14 @@ function end(status, error) {
   $("error").textContent = error || "";
   $("level").value = 0;
   $("start").disabled = false;
+  $("answer").disabled = false;
   $("hangup").disabled = true;
 }
 
-async function start() {
+async function start(answer) {
   const mine = call = {sequence: 1, chunk: 0};
   $("start").disabled = true;
+  $("answer").disabled = true;
   $("hangup").disabled = false;
   $("error").textContent = "";
   $("status").textContent = "Asking for the microphone...";
@@ -169,7 +171,8 @@ async function start() {
   const token = new URLSearchParams(location.search).get("token") || "";
   const scheme = location.protocol === "https:" ? "wss://" : "ws://";
   const socket = mine.socket =
-    new WebSocket(scheme + location.host + "/dev/ws?token=" + encodeURIComponent(token));
+    new WebSocket(scheme + location.host + "/dev/ws?token=" + encodeURIComponent(token) +
+                  (answer === true ? "&answer=1" : ""));
   const send = (message) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
@@ -220,7 +223,20 @@ async function start() {
   };
 }
 
-$("start").onclick = start;
+$("start").onclick = () => start(false);
+$("answer").onclick = () => start(true);
+// Shows the button while a callback rings. The server has this route only in dev mode.
+async function watchCallbacks() {
+  try {
+    const reply = await fetch("/dev/callback" + location.search, {cache: "no-store"});
+    if (!reply.ok) return;
+    $("answer").hidden = !(await reply.json()).ringing;
+  } catch (error) {
+    $("answer").hidden = true;
+  }
+  setTimeout(watchCallbacks, 2000);
+}
+watchCallbacks();
 $("hangup").onclick = () => {
   if (call && call.hangup) call.hangup();
   end("Call ended: you hung up");

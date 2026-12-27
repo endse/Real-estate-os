@@ -17,6 +17,7 @@ const NAV = [
   ["/properties", "Properties"],
   ["/visits", "Visits"],
 ] as const;
+const ADMIN_NAV = [...NAV, ["/settings", "Settings"]] as const;
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const path = usePathname();
@@ -41,6 +42,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const isAdmin = me.data.role === "admin";
+
   return (
     <MeContext value={me.data}>
       <a href="#main" className="sr-only focus:not-sr-only focus:block focus:bg-white focus:p-2">
@@ -58,8 +61,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </Button>
           </div>
           <nav aria-label="Main" className="order-3 w-full md:order-2 md:w-auto">
-            <ul className="flex justify-between md:justify-start md:gap-1">
-              {NAV.map(([href, label]) => {
+            <ul className="flex flex-wrap justify-between md:justify-start md:gap-1">
+              {(isAdmin ? ADMIN_NAV : NAV).map(([href, label]) => {
                 const current = href === "/" ? path === "/" : path.startsWith(href);
                 return (
                   <li key={href}>
@@ -68,6 +71,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                       aria-current={current ? "page" : undefined}
                       className={cn(
                         "block border-b-2 px-1.5 py-2.5 font-medium md:px-3",
+                        // Six entries need less padding to stay on one line.
+                        isAdmin && "px-1 md:px-2 lg:px-3",
                         current
                           ? "border-accent text-accent"
                           : "border-transparent text-stone-700 hover:text-stone-950",

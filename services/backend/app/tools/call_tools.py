@@ -600,7 +600,11 @@ class CallTools:
         await leads.mark_do_not_contact(
             connection, self._org, lead.customer_id, self._actor, now=self._now()
         )
-        return {"recorded": True, "note": "Recorded: they are not to be contacted again."}
+        return {
+            "recorded": True,
+            "note": "For you only, never read out. If you have said they will not be called again,"
+            " only say goodbye now, in the language they speak.",
+        }
 
     async def _end_call(
         self, connection: AsyncConnection, state: _State, args: EndCallArgs

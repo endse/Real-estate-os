@@ -3,8 +3,21 @@
 import asyncio
 
 import pytest
+from callback_helpers import (
+    LIVE,
+    NOW,
+    add_form,
+    approve,
+    clear_leftovers,
+    enable,
+    enquire,
+    stored,
+)
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from app.domain import callbacks
+from app.domain.common import NotFound
 
 ADD_CUSTOMER = text(
     "INSERT INTO customers (org_id, phone_e164) VALUES (:org, '+919800000001') RETURNING id"
@@ -97,3 +110,33 @@ async def test_org_is_found_from_the_dialled_number(db, make_org):
         find = text("SELECT org_for_line(:line)")
         assert await connection.scalar(find, {"line": org.phone_line}) == org.id
         assert await connection.scalar(find, {"line": "+911111111111"}) is None
+
+
+async def test_callback_rows_stay_in_their_organisation(db, make_org, owner):
+    a, b = await make_org(), await make_org()
+    await enable(owner, a)
+    await approve(owner, a)
+    key, form_id = await add_form(owner, a)
+    await enquire(db, a, form_id)
+    ((row),) = await stored(owner, a)
+    async with db.tenant(a.id) as connection:
+        assert await callbacks.start_attempt(connection, a.id, row.id, LIVE, NOW)
+    tables = (
+        "enquiry_forms",
+        "enquiries",
+        "callback_settings",
+        "callback_approvals",
+        "callbacks",
+        "callback_attempts",
+    )
+    for tenant, expected in ((a, 1), (b, 0)):
+        async with db.tenant(tenant.id) as connection:
+            for table in tables:
+                assert await connection.scalar(text(f"SELECT count(*) FROM {table}")) == expected
+    async with db.anonymous() as connection:
+        for table in tables:
+            assert await connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+    with pytest.raises(NotFound):
+        async with db.tenant(b.id) as connection:
+            await callbacks.start_attempt(connection, b.id, row.id, LIVE, NOW)
+    await clear_leftovers(owner)

@@ -10,7 +10,17 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from app.api import auth, calls, dashboard, followups, leads, properties, visits
+from app.api import (
+    auth,
+    callbacks,
+    calls,
+    dashboard,
+    enquiries,
+    followups,
+    leads,
+    properties,
+    visits,
+)
 from app.db import Database
 from app.domain.common import DomainError
 from app.settings import Settings, get_settings
@@ -26,6 +36,8 @@ ROUTERS: list[APIRouter] = [
     calls.router,
     followups.router,
     dashboard.router,
+    callbacks.router,
+    enquiries.router,
 ]
 
 # A page on another site can send a form here with the user's cookie, but cannot add this header.
@@ -104,6 +116,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.state.settings = settings
     app.state.database = database
     app.state.login_throttle = auth.LoginThrottle()
+    app.state.enquiry_limits = enquiries.EnquiryLimits()
     # What routes call "now". Tests replace it.
     app.state.clock = lambda: datetime.now(UTC)
     app.middleware("http")(_guard)

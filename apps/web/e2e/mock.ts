@@ -1,4 +1,5 @@
 import { expect, type Page, type Route, test as base } from "@playwright/test";
+import type { Callback } from "../src/lib/types";
 import * as fx from "./fixtures";
 
 export interface Seen {
@@ -24,6 +25,13 @@ export class MockApi {
   importErrors = false;
   /** How many reads of a pending summary happen before it is done. */
   pendingReads = 1000;
+  /** Callbacks of every lead; none unless a test adds them. */
+  callbacks: Callback[] = [];
+  callbacksFail = false;
+  cancelConflict = false;
+  settings = fx.callbackSettings();
+  /** Errors the next public enquiries answer with, in order. */
+  enquiryErrors: { status: number; code: string; message: string }[] = [];
   seen: Seen[] = [];
 
   requests(method: string, path: RegExp) {
@@ -44,6 +52,17 @@ export class MockApi {
 
     if (method !== "GET" && headers["x-requested-with"] !== "realestate-os") {
       return fail(403, "forbidden", "Missing X-Requested-With header.");
+    }
+    if (path.startsWith("/public/")) {
+      const [, kind, key] = path.split("/").filter(Boolean);
+      const form = this.settings.forms.find((f) => f.key === key && f.active);
+      if (!form) return fail(404, "not_found", "Form not found.");
+      if (kind === "enquiry-forms") {
+        return json({ org_name: fx.me("admin").org_name, consent_text: form.consent_text });
+      }
+      const error = this.enquiryErrors.shift();
+      if (error) return fail(error.status, error.code, error.message);
+      return json({ received: true }, 202);
     }
     if (path === "/auth/login") {
       if (body().password !== "correct-password") {
@@ -66,6 +85,34 @@ export class MockApi {
     const [area, first, second, third] = parts;
     const page = <T>(items: T[]) => json({ items, next_cursor: null });
 
+    if (area === "callback-settings" || area === "enquiry-forms") {
+      if (this.role !== "admin") return fail(403, "forbidden", "Only an admin can do that.");
+      if (area === "callback-settings") {
+        if (method === "PATCH") Object.assign(this.settings, body());
+        return json(this.settings);
+      }
+      if (method === "POST") {
+        const form = { key: `frm_test_000${this.settings.forms.length + 1}`, ...body(), active: true };
+        this.settings.forms.push(form);
+        return json(form, 201);
+      }
+      const form = this.settings.forms.find((f) => f.key === first)!;
+      Object.assign(form, body());
+      return json(form);
+    }
+    if (area === "callbacks" && second === "cancel") {
+      const callback = this.callbacks.find((c) => c.id === first)!;
+      if (this.cancelConflict) {
+        callback.status = "dialing";
+        return fail(409, "not_open", "This callback can no longer be cancelled.");
+      }
+      callback.status = "cancelled";
+      return json(callback);
+    }
+    if (area === "leads" && second === "callbacks") {
+      if (this.callbacksFail) return fail(500, "internal", "Something went wrong.");
+      return json({ items: this.callbacks });
+    }
     if (area === "dashboard") {
       if (!this.dashboard) return json({ detail: "Not Found" }, 404);
       return json({

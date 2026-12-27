@@ -11,7 +11,7 @@ import json
 import re
 import secrets
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import TextIO
 from uuid import UUID
@@ -25,6 +25,7 @@ from app.db import Database
 from app.domain import auth, properties
 from app.domain.common import Actor, DomainError, NotFound, record_audit
 from app.settings import get_settings
+from app.voice.call_store import dialled_line
 
 SYSTEM = Actor("system")
 SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
@@ -218,6 +219,61 @@ async def seed_demo(db: Database, args: argparse.Namespace, stdin: TextIO) -> st
     )
 
 
+async def record_approval(db: Database, args: argparse.Namespace, stdin: TextIO) -> str:
+    """The only way an approval is made: the app's own role cannot insert one."""
+    org_id = await _org_id(db, args.org)
+    caller_id = dialled_line(args.caller_id)
+    reference, approved_by = args.reference.strip(), args.approved_by.strip()
+    if caller_id is None:
+        raise DomainError("invalid", "The caller ID must be an Indian number.")
+    if not reference or not approved_by:
+        raise DomainError("invalid", "The reference and approver must not be empty.")
+    try:
+        last_day = date.fromisoformat(args.valid_until)
+    except ValueError:
+        raise DomainError("invalid", "Give the date as YYYY-MM-DD.") from None
+    async with db.tenant(org_id) as connection:
+        zone = await connection.scalar(
+            text("SELECT timezone FROM organizations WHERE id = :org"), {"org": org_id}
+        )
+        # Valid to the end of that day, where the organisation is.
+        until = datetime.combine(last_day + timedelta(days=1), time(), ZoneInfo(zone))
+        if until <= datetime.now(UTC):
+            raise DomainError("invalid", "That date is in the past.")
+        approval_id = await connection.scalar(
+            text(
+                "INSERT INTO callback_approvals (org_id, caller_id, kind, reference, approved_by,"
+                " valid_until) VALUES (:org, :caller, :kind, :reference, :by, :until)"
+                " RETURNING id"
+            ),
+            {
+                "org": org_id,
+                "caller": caller_id,
+                "kind": args.kind,
+                "reference": reference,
+                "by": approved_by,
+                "until": until,
+            },
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO callback_settings (org_id, caller_id) VALUES (:org, :caller)"
+                " ON CONFLICT (org_id) DO UPDATE SET caller_id = excluded.caller_id"
+            ),
+            {"org": org_id, "caller": caller_id},
+        )
+        await record_audit(
+            connection,
+            org_id,
+            SYSTEM,
+            "callback_approval.recorded",
+            "callback_approval",
+            approval_id,
+            {"kind": args.kind, "reference": reference, "valid_until": args.valid_until},
+        )
+    return f"Recorded a {args.kind} approval for {args.org}, valid until {args.valid_until}."
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -247,6 +303,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = commands.add_parser("seed-demo", help="create the Demo Realty organisation")
     demo.set_defaults(handler=seed_demo)
+
+    approval = commands.add_parser("record-approval", help="allow callbacks from a caller ID")
+    approval.add_argument("--org", required=True, help="the organisation's slug")
+    approval.add_argument("--caller-id", required=True, help="the number calls come from")
+    approval.add_argument("--reference", required=True, help="the written approval's reference")
+    approval.add_argument("--approved-by", required=True)
+    approval.add_argument("--valid-until", required=True, help="last valid day, YYYY-MM-DD")
+    approval.add_argument("--kind", choices=["operator", "dev"], default="operator")
+    approval.set_defaults(handler=record_approval)
 
     # Add further subcommands here, each with set_defaults(handler=...).
     return parser

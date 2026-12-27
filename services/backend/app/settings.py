@@ -1,12 +1,16 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.domain.common import DomainError
+from app.domain.phones import normalize_phone
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # A rejected value must not be repeated: it may be a phone number or a secret.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     voice_provider: Literal["gpt_live", "gemini_live"] = "gpt_live"
     agent_name: str = "Nira"
@@ -34,6 +38,17 @@ class Settings(BaseSettings):
     exotel_ws_user: str | None = None
     exotel_ws_password: SecretStr | None = None
 
+    # Enquiry callbacks (docs/callbacks.md). "off" makes no calls at all.
+    outbound_mode: Literal["off", "dev", "test", "live"] = "off"
+    # The only numbers called in test mode, comma separated.
+    outbound_test_numbers: str = ""
+    exotel_account_sid: str | None = None
+    exotel_api_key: SecretStr | None = None
+    exotel_api_token: SecretStr | None = None
+    exotel_api_host: str = "api.in.exotel.com"
+    # The public wss:// address of /ws/telephony/exotel, without credentials.
+    exotel_stream_url: str | None = None
+
     # The app role, which cannot bypass row-level security. Unset: sample data and JSON logs only.
     database_url: SecretStr | None = None
     # The owner role. Used by migrations and the admin command line, never by a running server.
@@ -55,6 +70,23 @@ class Settings(BaseSettings):
     # Every call is recorded, and the caller is told so in the greeting.
     record_calls: bool = True
     data_dir: str = "var"
+
+    @field_validator("outbound_test_numbers")
+    @classmethod
+    def _test_numbers(cls, value: str) -> str:
+        numbers = []
+        for position, raw in enumerate(filter(None, map(str.strip, value.split(","))), start=1):
+            try:
+                numbers.append(normalize_phone(raw))
+            except DomainError:
+                raise ValueError(
+                    f"OUTBOUND_TEST_NUMBERS: number {position} is not a valid phone number"
+                ) from None
+        return ",".join(numbers)
+
+    @property
+    def test_numbers(self) -> frozenset[str]:
+        return frozenset(filter(None, self.outbound_test_numbers.split(",")))
 
 
 @lru_cache

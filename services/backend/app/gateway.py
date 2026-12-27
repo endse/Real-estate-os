@@ -6,6 +6,7 @@ import binascii
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -17,10 +18,12 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from sqlalchemy import text
 from starlette.requests import HTTPConnection, Request
 
 from app.db import Database
+from app.domain import callbacks
 from app.settings import Settings, get_settings
 from app.tools.call_tools import CallTools
 from app.tools.registry import ToolRegistry
@@ -34,6 +37,24 @@ START_TIMEOUT_S = 5.0
 SETUP_TIMEOUT_S = 5.0
 DEV_PAGE = Path(__file__).parent / "static" / "dev_talk.html"
 DEV_BASE_URL = "http://localhost:8090"
+
+_CALLBACK_TOKEN = re.compile(r"""(?i)\b(cb=)[^&\s"']+""")
+
+
+class _HideTokens(logging.Filter):
+    """The web server logs each websocket's path, and ours can carry a callback token."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        def clean(value: object) -> object:
+            return _CALLBACK_TOKEN.sub(r"\1***", value) if isinstance(value, str) else value
+
+        record.msg = clean(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(map(clean, record.args))
+        return True
+
+
+_HIDE_TOKENS = _HideTokens()
 
 ProviderFactory = Callable[[Settings], base.VoiceProvider]
 
@@ -78,6 +99,7 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
     start_timeout_s: float = START_TIMEOUT_S,
     database: Database | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     """Without a database (none passed, DATABASE_URL unset) calls use sample data and JSON logs.
 
@@ -98,8 +120,10 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     tools = ToolRegistry()
+    for name in ("uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).addFilter(_HIDE_TOKENS)  # added once, however often called
 
-    async def handle_call(websocket: WebSocket, dev: bool = False) -> None:
+    async def handle_call(websocket: WebSocket, dev: bool = False, answer: bool = False) -> None:
         await websocket.accept()
         try:
             start = await asyncio.wait_for(_wait_for_start(websocket), start_timeout_s)
@@ -114,10 +138,14 @@ def create_app(
         except Exception as exc:
             logger.error("could not create voice provider (%s)", type(exc).__name__)
             return await _close(websocket, 1011, "voice provider unavailable; check settings")
+        # Anything that looks like a callback is one or nothing: never an inbound call.
+        outbound = answer or "cb" in start.custom_parameters or "cb" in websocket.query_params
         if database is None:
+            if outbound:
+                return await _close(websocket, 1008, "callback refused")
             await CallSession(websocket, start, provider, tools, settings, clock=clock).run()
         else:
-            await handle_stored_call(websocket, start, provider, database, dev)
+            await handle_stored_call(websocket, start, provider, database, dev, outbound, answer)
 
     async def handle_stored_call(
         websocket: WebSocket,
@@ -125,6 +153,8 @@ def create_app(
         provider: base.VoiceProvider,
         database: Database,
         dev: bool,
+        outbound: bool,
+        answer: bool,
     ) -> None:
         if dev:
             # The browser phone has no real numbers, and every visit to it is a new call.
@@ -134,18 +164,26 @@ def create_app(
                 from_number=settings.dev_caller or f"+919800{secrets.randbelow(10**6):06d}",
                 call_sid=f"dev-{uuid.uuid4().hex}",
             )
-        try:
-            opened = await asyncio.wait_for(
-                call_store.open_call(
-                    database,
-                    start,
-                    telephony_provider="dev" if dev else "exotel",
-                    voice_provider=provider.name,
-                    voice_model=provider.model,
-                    now=datetime.now(UTC),
-                ),
-                SETUP_TIMEOUT_S,
+        call = dict(
+            telephony_provider="dev" if dev else "exotel",
+            voice_provider=provider.name,
+            voice_model=provider.model,
+            now=now(),
+        )
+        if not outbound:
+            opening = call_store.open_call(database, start, **call)
+        elif answer:
+            opening = call_store.open_callback_call(
+                database, start, dev_line=settings.dev_line, **call
             )
+        else:
+            token = start.custom_parameters.get("cb")
+            opening = call_store.open_callback_call(database, start, token=token, **call)
+        try:
+            opened = await asyncio.wait_for(opening, SETUP_TIMEOUT_S)
+        except call_store.CallbackRefused:
+            logger.warning("refused a callback connection")
+            return await _close(websocket, 1008, "callback refused")
         except call_store.UnknownLine:
             logger.warning("refused a call to unknown line %s", exotel.mask_number(start.to_number))
             return await _close(websocket, 1008, "unknown line")
@@ -204,7 +242,31 @@ def create_app(
         async def dev_ws(websocket: WebSocket) -> None:
             if not allowed(websocket):
                 return await websocket.close(code=1008)
-            await handle_call(websocket, dev=True)
+            answer = "answer" in websocket.query_params
+            if answer and settings.outbound_mode != "dev":
+                return await websocket.close(code=1008)
+            await handle_call(websocket, dev=True, answer=answer)
+
+        if settings.outbound_mode == "dev" and database is not None:
+
+            async def dev_callback(request: Request) -> Response:
+                """Whether a callback is ringing for the dev line's organisation."""
+                if not allowed(request):
+                    return PlainTextResponse("Forbidden", status_code=403)
+                async with database.anonymous() as connection:
+                    org_id = await connection.scalar(
+                        text("SELECT org_for_line(:line)"),
+                        {"line": call_store.dialled_line(settings.dev_line)},
+                    )
+                ringing = None
+                if org_id is not None:
+                    async with database.tenant(org_id) as connection:
+                        ringing = await callbacks.ringing_attempt(connection, org_id, now())
+                return JSONResponse(
+                    {"ringing": ringing is not None}, headers={"Cache-Control": "no-store"}
+                )
+
+            app.add_route("/dev/callback", dev_callback, methods=["GET"])
 
     return app
 

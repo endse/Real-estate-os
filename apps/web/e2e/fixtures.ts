@@ -1,5 +1,7 @@
 import type {
   Activity,
+  Callback,
+  CallbackSettings,
   CallDetail,
   Followup,
   Lead,
@@ -271,3 +273,37 @@ export const timeline: Activity[] = [
     created_at: at(26, "10:15"),
   },
 ];
+
+export const FORM_KEY = "frm_test_0001";
+export const CONSENT =
+  "Test consent wording: I agree to be called about this enquiry by an AI assistant.";
+
+export const callbackSettings = (): CallbackSettings => ({
+  mode: "test",
+  enabled: false,
+  caller_id: "+918000000000",
+  opens: "10:00",
+  closes: "19:00",
+  weekdays: [0, 1, 2, 3, 4, 5],
+  consent_days: 7,
+  max_attempts: 3,
+  max_concurrent: 2,
+  approval: {
+    kind: "operator",
+    reference: "REF-TEST-1",
+    approved_by: "Operator desk",
+    valid_from: at(1, "00:00"),
+    valid_until: at(31, "23:00"),
+  },
+  forms: [{ key: FORM_KEY, name: "Website enquiry", consent_text: CONSENT, active: true }],
+});
+
+export const callback = (over: Partial<Callback> = {}): Callback => ({
+  id: id(8, 1),
+  status: "queued",
+  reason: null,
+  enquired_at: at(28, "09:30"),
+  next_attempt_at: at(29, "10:00"),
+  attempts: [{ status: "no_answer", started_at: at(28, "09:45"), call_id: id(5, 1) }],
+  ...over,
+});
