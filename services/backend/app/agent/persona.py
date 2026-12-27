@@ -1,7 +1,11 @@
 """Builds the voice session instructions from the prompt files."""
 
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from string import Template
+from typing import Any
 
 from app.settings import Settings
 from app.voice.providers.base import SessionConfig, ToolSpec
@@ -9,25 +13,50 @@ from app.voice.providers.base import SessionConfig, ToolSpec
 PROMPT_DIR = Path(__file__).parent / "prompts"
 
 
+@dataclass(frozen=True)
+class CallContext:
+    """What the backend knows when the phone rings. Only calls with a database have one."""
+
+    agent_name: str
+    org_name: str
+    now: datetime
+    """In the organisation's timezone."""
+    known: dict[str, Any] = field(default_factory=dict)
+    """From earlier contact with this caller ID, such as name and budget. Never notes."""
+
+
 def build_session_config(
     settings: Settings,
     tools: list[ToolSpec],
     extra_greeting: str = "",
     prompt_dir: Path = PROMPT_DIR,
+    context: CallContext | None = None,
 ) -> SessionConfig:
-    """Raise KeyError or ValueError if a prompt has a placeholder we cannot fill."""
+    """Raise KeyError or ValueError if a prompt has a placeholder we cannot fill.
+
+    Without a context the v1 prompts are used, which offer property search only.
+    """
     values = {"agent_name": settings.agent_name, "org_name": settings.org_name}
+    version = "v1"
+    if context:
+        version = "v2"
+        values = {
+            "agent_name": context.agent_name,
+            "org_name": context.org_name,
+            "now": f"{context.now:%A} {context.now.day} {context.now:%B %Y, %H:%M}",
+            "known": json.dumps(context.known, ensure_ascii=False) if context.known else "nothing",
+        }
 
     def load(name: str) -> str:
-        text = (prompt_dir / name).read_text(encoding="utf-8")
+        text = (prompt_dir / f"{name}_{version}.md").read_text(encoding="utf-8")
         return Template(text).substitute(values).strip()
 
-    greeting = load("greeting_v1.md")
+    greeting = load("greeting")
     if extra_greeting:
         greeting = f"{greeting} {extra_greeting}"
     return SessionConfig(
-        live_instructions=load("live_v1.md"),
-        backend_instructions=load("backend_v1.md"),
+        live_instructions=load("live"),
+        backend_instructions=load("backend"),
         greeting_instruction=greeting,
         tools=list(tools),
     )

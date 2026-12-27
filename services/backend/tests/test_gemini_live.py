@@ -63,6 +63,8 @@ async def test_setup_then_greeting(caplog):
                 "outputAudioTranscription": {},
                 "realtimeInputConfig": {
                     "automaticActivityDetection": {
+                        "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                        "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
                         "silenceDurationMs": 600,
                         "prefixPaddingMs": 200,
                     }

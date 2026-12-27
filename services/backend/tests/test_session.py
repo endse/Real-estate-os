@@ -20,6 +20,7 @@ from fakes import (
 
 from app.tools.registry import ToolRegistry
 from app.voice.providers import base
+from app.voice.providers.errors import ProviderConnectError
 from app.voice.session import CallSession
 
 
@@ -166,8 +167,56 @@ async def test_tool_runs_and_returns_its_result(tmp_path):
 
 
 class SlowTools(ToolRegistry):
-    async def execute(self, name, args):
+    async def execute(self, name, args, tool_call_id=None):
         await asyncio.sleep(30)
+
+
+async def test_a_booking_that_times_out_is_reported_as_unconfirmed(tmp_path):
+    async with Call(tmp_path, tools=SlowTools(), session_args={"tool_timeout_s": 0.05}) as call:
+        await call.agent(base.ToolCall("c1", "book_visit", {}))
+        await asyncio.sleep(0.1)
+        result = call.provider.results[0][1]
+    assert result["code"] == "not_confirmed" and "booked" not in result
+    assert "do not say it failed" in result["error"]
+
+
+async def test_each_turn_keeps_the_time_it_started(tmp_path):
+    saved = []
+
+    async def save(end_reason, metrics, usage, turns, recording):
+        saved.append((end_reason, metrics, turns))
+
+    async with Call(tmp_path, session_args={"save": save}) as call:
+        call.clock.advance(1.5)
+        await call.agent(base.Transcript("agent", "Nam"))
+        call.clock.advance(1)
+        await call.agent(base.Transcript("agent", "aste"))
+        await call.agent(base.Transcript("caller", "98123 45678"))
+    [(reason, metrics, turns)] = saved
+    assert turns == [("agent", "Namaste", 1500), ("caller", "98123 45678", 2500)]
+    assert reason == "caller_hangup" and metrics["errors"] == []
+    assert metrics["interruptions_at_s"] == [] and "tool_ms" in metrics
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("database_works", [True, False])
+async def test_the_recording_is_written_before_the_call_is_saved(tmp_path, database_works):
+    target = tmp_path / "recordings" / "org" / "call.wav"
+    seen = []
+
+    async def save(*args):
+        seen.append((args[-1], target.exists()))
+        if not database_works:
+            raise OSError("gone")
+
+    args = {"save": save, "recording_path": "recordings/org/call.wav"}
+    async with Call(tmp_path, session_args=args) as call:
+        await call.caller(voice(100))
+    assert seen == [("recordings/org/call.wav", True)] and target.exists()
+    if database_works:
+        assert not (tmp_path / "calls").exists()
+    else:
+        assert call.log()["recording"] == "recordings/org/call.wav"
 
 
 async def test_tool_timeout_returns_error_without_blocking_audio(tmp_path):
@@ -213,6 +262,13 @@ async def test_connect_failure_ends_cleanly(tmp_path, caplog):
     assert call.ws.events("stop") and "SECRET" not in caplog.text + json.dumps(call.log())
 
 
+async def test_the_log_says_why_a_connection_was_refused(tmp_path, caplog):
+    provider = FakeProvider(connect_error=ProviderConnectError("quota used up"))
+    async with Call(tmp_path, provider) as call:
+        await assert_clean(call, "connect_failed")
+    assert "quota used up" in caplog.text
+
+
 async def test_max_duration(tmp_path):
     async with Call(tmp_path, max_call_seconds=60) as call:
         call.clock.advance(61)
@@ -246,20 +302,26 @@ async def test_end_call_lets_speech_finish_up_to_six_seconds(tmp_path, speech_ms
     assert call.ws.sent[-1]["event"] == "stop"
 
 
-async def test_recording_only_for_a_listed_number(tmp_path):
-    async with Call(tmp_path, record_test_numbers="+919800000000") as call:
+async def test_the_caller_is_told_about_the_recording(tmp_path):
+    async with Call(tmp_path) as call:
+        await call.caller(voice(100))
+    assert call.provider.config.greeting_instruction.endswith(
+        "Also mention, in a few natural words, that this call is recorded."
+    )
+    assert (tmp_path / "recordings" / call.log()["recording"]).exists()
+
+
+async def test_nothing_is_recorded_or_announced_when_switched_off(tmp_path):
+    async with Call(tmp_path, record_calls=False) as call:
         await call.caller(voice(100))
     assert not (tmp_path / "recordings").exists() and call.log()["recording"] is None
     assert "recorded" not in call.provider.config.greeting_instruction
 
 
 async def test_recording_has_caller_left_and_trimmed_agent_right(tmp_path):
-    async with Call(tmp_path, record_test_numbers=f"+919800000000, {CALLER}") as call:
+    async with Call(tmp_path) as call:
         await call.agent(base.AudioOut(voice(5000)))
         await call.caller(voice(500) + silence(500))
-    assert call.provider.config.greeting_instruction.endswith(
-        "Also say this test call is being recorded."
-    )
     with wave.open(str(tmp_path / "recordings" / call.log()["recording"])) as recording:
         assert (recording.getnchannels(), recording.getframerate()) == (2, 8000)
         audio = np.frombuffer(recording.readframes(recording.getnframes()), dtype="<i2")
@@ -268,3 +330,28 @@ async def test_recording_has_caller_left_and_trimmed_agent_right(tmp_path):
     heard = np.flatnonzero(right)[-1] / 8000
     assert 0.25 <= heard <= 0.36  # cut at the flush, not the 5 s the model produced
     assert len(left) >= 8000
+
+
+async def test_agent_carries_on_after_noise_cuts_it_off(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True)) as call:
+        await call.agent(base.AudioOut(voice(1000)))
+        await call.agent(base.Interrupted())
+        call.clock.advance(1.7)
+        await settle()
+        assert call.provider.instructions == []
+        call.clock.advance(0.2)
+        await settle()
+        assert len(call.provider.instructions) == 1
+        call.clock.advance(5)
+        await settle()
+        assert len(call.provider.instructions) == 1
+
+
+async def test_agent_waits_when_the_caller_really_spoke(tmp_path):
+    async with Call(tmp_path, FakeProvider(emits_interrupted=True)) as call:
+        await call.agent(base.AudioOut(voice(1000)))
+        await call.agent(base.Interrupted())
+        await call.agent(base.Transcript("caller", "ek minute"))
+        call.clock.advance(5)
+        await settle()
+        assert call.provider.instructions == []

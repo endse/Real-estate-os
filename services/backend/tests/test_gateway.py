@@ -123,7 +123,7 @@ async def test_dev_routes_need_the_token_and_no_proxy_headers(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
     app = make(tmp_path, dev_client=True)
     token = app.state.dev_token
-    assert f"http://localhost:8080/dev/talk?token={token}" in caplog.text
+    assert f"http://localhost:8090/dev/talk?token={token}" in caplog.text
     status, body = await get(app, "/dev/talk", query=f"token={token}")
     assert status == 200 and b"AudioWorklet" in body and b"echoCancellation: true" in body
     sent = await websocket(app, "/dev/ws", query=f"token={token}", messages=[start_in()])

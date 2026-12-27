@@ -86,6 +86,9 @@ class VoiceProvider(Protocol):
     def events(self) -> AsyncIterator[VoiceEvent]:
         """Yield until the session ends. The last event is always Closed."""
 
+    async def send_instruction(self, text: str) -> None:
+        """Prompt the agent to speak. Only called if capabilities.emits_interrupted."""
+
     async def send_tool_result(self, call_id: str, result: dict[str, Any]) -> None: ...
 
     async def close(self) -> None:

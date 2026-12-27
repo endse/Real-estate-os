@@ -64,3 +64,8 @@ def test_specs_are_plain_schemas():
     assert specs["search_properties"]["properties"]["bhk"] == {"type": "integer"}
     assert "anyOf" not in json.dumps(specs)
     assert registry.execute("end_call", {"reason": "bye"}) == {"ok": True}
+
+
+def test_a_city_sent_as_the_locality_still_finds_its_listings():
+    found = registry.execute("search_properties", {"locality": "Noida", "bhk": 2})
+    assert found["results"] and {item["city"] for item in found["results"]} == {"Noida"}

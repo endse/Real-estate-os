@@ -24,6 +24,8 @@ def create_provider(settings: Settings) -> VoiceProvider:
             voice=settings.gemini_live_voice,
             language=settings.gemini_live_language,
             silence_ms=settings.gemini_live_silence_ms,
+            start_sensitivity=settings.gemini_live_start_sensitivity,
+            end_sensitivity=settings.gemini_live_end_sensitivity,
         )
     return GptLiveProvider(
         _require(settings.openai_api_key, "OPENAI_API_KEY"),

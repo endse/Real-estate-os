@@ -5,16 +5,18 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.agent.persona import build_session_config
+from app.agent.persona import CallContext, build_session_config
 from app.settings import Settings
+from app.tools.call_tools import NOT_CONFIRMED
 from app.voice import exotel
-from app.voice.call_log import CallLog, Recorder, may_record
+from app.voice.call_log import CallLog, Recorder
 from app.voice.metrics import CallMetrics
 from app.voice.playback import PlaybackPacer
 from app.voice.providers import base
+from app.voice.providers.errors import ProviderConnectError
 from app.voice.vad import CallerVad, SpeechStart
 
 logger = logging.getLogger(__name__)
@@ -29,7 +31,18 @@ DRAIN_EVENTS_S = 2.0
 SEND_TIMEOUT_S = 2.0
 # After we cut the agent off, audio still arriving while the caller talks is the old reply.
 MAX_SUPPRESS_S = 3.0
-RECORDING_NOTICE = "Also say this test call is being recorded."
+# Cut off by a cough or noise: if nobody is talking after this long, the agent carries on.
+RESUME_AFTER_S = 1.8
+RESUME_INSTRUCTION = (
+    "[System note, not the caller] A noise cut you off and the caller said nothing. In a few words"
+    " pick up naturally, such as 'haan ji, main keh rahi thi', and finish your last point briefly."
+)
+RECORDING_NOTICE = "Also mention, in a few natural words, that this call is recorded."
+
+SaveCall = Callable[
+    [str, dict, dict | None, list[tuple[str, str, int | None]], str | None], Awaitable[None]
+]
+"""Stores (end_reason, metrics, usage, turns, recording_path). Raises if it could not."""
 
 
 class CallSession:
@@ -45,7 +58,15 @@ class CallSession:
         clock: Callable[[], float] = time.monotonic,
         vad: CallerVad | None = None,
         tool_timeout_s: float = TOOL_TIMEOUT_S,
+        context: CallContext | None = None,
+        save: SaveCall | None = None,
+        call_id: str | None = None,
+        recording_path: str | None = None,
     ) -> None:
+        self._context = context
+        self._save = save
+        self._call_id = call_id
+        self._recording_path = recording_path
         self._ws = websocket
         self._start = start
         self._provider = provider
@@ -72,20 +93,27 @@ class CallSession:
         self._suppress_until = 0.0
         self._hangup_requested_at: float | None = None
         self._quiet_since: float | None = None
+        self._cut_off_at: float | None = None
 
     async def run(self) -> str:
         """Run the call to its end and return why it ended."""
         self._started_at = self.metrics.started_at = self._clock()
         self._log = CallLog(
-            self._start, self._provider.name, self._provider.model, self._settings.data_dir
+            self._start,
+            self._provider.name,
+            self._provider.model,
+            self._settings.data_dir,
+            self._call_id,
         )
         tasks: dict[str, asyncio.Task] = {}
         try:
             extra = ""
-            if may_record(self._start.from_number, self._settings.record_test_numbers):
+            if self._settings.record_calls:
                 self._recorder = Recorder(self._started_at)
                 extra = RECORDING_NOTICE
-            config = build_session_config(self._settings, self._tools.specs(), extra)
+            config = build_session_config(
+                self._settings, self._tools.specs(), extra, context=self._context
+            )
             for name, work in (
                 ("reader", self._read_caller()),
                 ("events", self._run_provider(config)),
@@ -114,8 +142,10 @@ class CallSession:
         self._done.set()
 
     def _fail(self, reason: str, exc: Exception) -> None:
-        # Only the type: exception text can carry a URL with an API key.
-        logger.error("call %s: %s (%s)", self._log.call_id, reason, type(exc).__name__)
+        # Only the type: exception text can carry a URL with an API key. Our own connect error is
+        # written to be safe, and it says why, such as a used-up quota.
+        why = f": {exc}" if isinstance(exc, ProviderConnectError) else ""
+        logger.error("call %s: %s (%s%s)", self._log.call_id, reason, type(exc).__name__, why)
         self._log.errors.append(f"{reason}: {type(exc).__name__}")
         self._end(reason)
 
@@ -160,9 +190,13 @@ class CallSession:
             self._barged = False
             if isinstance(event, SpeechStart):
                 self.metrics.caller_speech_start(event.at)
+                if caller_spoke := getattr(self._tools, "caller_spoke", None):
+                    caller_spoke()
                 self._overlap_start = event.at if self.pacer.is_speaking else None
             else:
                 self.metrics.caller_speech_end(event.at)
+                if self._cut_off_at is not None:
+                    self._cut_off_at = now
                 self._overlap_start = None
                 self._suppress_until = 0.0
         if (
@@ -205,7 +239,10 @@ class CallSession:
             self._log.usage = event.usage
             self._end("provider_closed")
         elif isinstance(event, base.Transcript):
-            self._log.transcript(event.speaker, event.text)
+            if event.speaker == "caller":
+                self._cut_off_at = None
+            at_ms = round((self._clock() - self._started_at) * 1000)
+            self._log.transcript(event.speaker, event.text, at_ms)
         elif isinstance(event, base.ProviderError):
             logger.warning("call %s: provider error %s", self._log.call_id, event.code)
             self._log.errors.append(f"provider: {event.code}")
@@ -216,9 +253,13 @@ class CallSession:
         elif isinstance(event, base.AudioOut):
             if self._vad.speaking and self._clock() < self._suppress_until:
                 return
+            self._cut_off_at = None
             self.pacer.push(event.pcm)
             await self.pacer.pump()
         elif isinstance(event, base.Interrupted):
+            if self.pacer.is_speaking:
+                self._cut_off_at = self._clock()
+                self._log.interruptions.append(round(self._cut_off_at - self._started_at, 2))
             await self._interrupt()
         elif isinstance(event, base.ToolCall):
             task = asyncio.create_task(self._run_tool(event), name=f"tool-{event.name}")
@@ -228,8 +269,8 @@ class CallSession:
     async def _execute(self, call: base.ToolCall) -> dict:
         execute = self._tools.execute
         if inspect.iscoroutinefunction(execute):
-            return await execute(call.name, call.arguments)
-        return await asyncio.to_thread(execute, call.name, call.arguments)
+            return await execute(call.name, call.arguments, call.call_id)
+        return await asyncio.to_thread(execute, call.name, call.arguments, call.call_id)
 
     async def _run_tool(self, call: base.ToolCall) -> None:
         began = self._clock()
@@ -237,9 +278,13 @@ class CallSession:
             result = await asyncio.wait_for(self._execute(call), self._tool_timeout_s)
         except TimeoutError:
             result = {"error": "The tool took too long. Say the team will confirm."}
+            if call.name == "book_visit":
+                result = dict(NOT_CONFIRMED)
         except Exception as exc:
             logger.error("tool %s failed (%s)", call.name, type(exc).__name__)
             result = {"error": "The tool failed."}
+            if call.name == "book_visit":
+                result = dict(NOT_CONFIRMED)
         duration_ms = (self._clock() - began) * 1000
         self.metrics.tool(duration_ms)
         self._log.tool_calls.append(
@@ -271,6 +316,13 @@ class CallSession:
                 quiet = self._quiet_since is not None and now - self._quiet_since >= END_QUIET_S
                 if quiet or now - self._hangup_requested_at >= END_DRAIN_S:
                     return self._end("agent_ended")
+            if (
+                self._cut_off_at is not None
+                and not self._vad.speaking
+                and now - self._cut_off_at >= RESUME_AFTER_S
+            ):
+                self._cut_off_at = None
+                await self._provider.send_instruction(RESUME_INSTRUCTION)
             await asyncio.sleep(TICK_S)
 
     async def _cleanup(self, tasks: dict[str, asyncio.Task]) -> None:
@@ -288,12 +340,51 @@ class CallSession:
             # Give the provider a moment to deliver its final Closed event with usage.
             await asyncio.wait([events], timeout=DRAIN_EVENTS_S)
             await _cancel([events])
+        await self._store_outcome(self.end_reason or "error")
+
+    async def _store_outcome(self, end_reason: str) -> None:
+        """The database if this call has one; otherwise, or if that fails, a redacted file."""
+        summary = self.metrics.summary()
+        saved = False
+        recording = None
+        if self._save:
+            # The audio first, so the stored row only ever names a file that exists.
+            recording = await self._write_recording()
+            metrics = {
+                **summary,
+                "interruptions_at_s": self._log.interruptions,
+                "errors": self._log.errors,
+            }
+            try:
+                await self._save(end_reason, metrics, self._log.usage, self._log.turns(), recording)
+                saved = True
+            except Exception as exc:
+                logger.error(
+                    "call %s: could not save to the database (%s)",
+                    self._log.call_id,
+                    type(exc).__name__,
+                )
+        if saved:
+            return
         try:
-            self.log_path = await self._log.write(
-                self.end_reason or "error", self.metrics.summary(), self._recorder
-            )
+            unwritten = None if self._save else self._recorder
+            self.log_path = await self._log.write(end_reason, summary, unwritten, recording)
         except Exception as exc:
             logger.error("call %s: could not write log (%s)", self._log.call_id, type(exc).__name__)
+
+    async def _write_recording(self) -> str | None:
+        if not self._recorder or not self._recording_path:
+            return None
+        try:
+            await self._log.write_recording(self._recorder, self._recording_path)
+        except Exception as exc:
+            logger.error(
+                "call %s: could not write the recording (%s)",
+                self._log.call_id,
+                type(exc).__name__,
+            )
+            return None
+        return self._recording_path
 
 
 async def _cancel(tasks: list[asyncio.Task]) -> None:

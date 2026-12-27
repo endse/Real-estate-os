@@ -1,0 +1,605 @@
+"""The voice model's tools for one call, over the organisation's database.
+
+Arguments come from the model and are untrusted. The organisation, call and lead are fixed by the
+backend and never read from arguments.
+"""
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from pydantic import Field, StrictBool, ValidationError
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.db import Database
+from app.domain import calls, followups, leads, matching, properties, visits
+from app.domain.common import Actor, DomainError
+from app.domain.phones import normalize_phone
+from app.tools.registry import (
+    DetailsArgs,
+    EndCallArgs,
+    SearchArgs,
+    ToolArgs,
+    invalid_arguments,
+    plain_schema,
+)
+from app.voice.providers.base import ToolSpec
+
+logger = logging.getLogger(__name__)
+
+SLOT_LIMIT = 6
+CALLBACK_DELAY = timedelta(hours=1)
+# A timeout or a lost connection may have struck before or after the booking was committed.
+NOT_CONFIRMED = {
+    "error": "The booking is not confirmed. Do not say it is booked and do not say it failed. "
+    "Say the team will confirm.",
+    "code": "not_confirmed",
+}
+_FAILED = {"error": "The tool failed. Say the team will confirm.", "code": "internal"}
+# For a number the caller only told us, these refusals would disclose what is stored about it.
+_PRIVATE_REFUSALS = {
+    "already_booked": "A visit to this property cannot be booked here. The team will confirm.",
+    "do_not_contact": "That cannot be arranged here. The team will confirm.",
+    "invalid_budget": "That budget could not be saved. The team will confirm.",
+}
+_ISO_HELP = "ISO 8601 with offset, such as 2026-12-28T11:00:00+05:30."
+
+
+class SaveArgs(ToolArgs):
+    name: str | None = Field(None, max_length=leads.MAX_NAME)
+    phone: str | None = Field(
+        None, max_length=24, description="Only a number the caller said in this call."
+    )
+    city: str | None = Field(None, max_length=60)
+    locality: str | None = Field(None, max_length=80)
+    property_type: Literal["apartment", "builder_floor", "villa", "plot"] | None = None
+    bhk: int | None = Field(None, ge=1, le=10)
+    budget_min_inr: int | None = Field(
+        None, ge=0, le=leads.MAX_MONEY, description="Rupees. 85 lakh is 8500000."
+    )
+    budget_max_inr: int | None = Field(
+        None, gt=0, le=leads.MAX_MONEY, description="Rupees. 1 crore is 10000000."
+    )
+    purpose: Literal["live_in", "investment"] | None = None
+    timeline: str | None = Field(None, max_length=120, description="When they want to move.")
+
+
+class SlotArgs(ToolArgs):
+    property_id: str = Field(max_length=40)
+    day: str | None = Field(None, max_length=10, description="YYYY-MM-DD. Leave out for today.")
+
+
+class BookArgs(ToolArgs):
+    property_id: str = Field(max_length=40)
+    starts_at: str = Field(max_length=40, description="Exactly as find_visit_slots returned it.")
+    caller_confirmed: StrictBool = Field(
+        description="True only after you read back this property, day and time and heard a yes."
+    )
+
+
+class FollowUpArgs(ToolArgs):
+    kind: Literal["callback", "confirm_details"]
+    reason: str = Field(min_length=1, max_length=followups.MAX_REASON)
+    due_at: str | None = Field(None, max_length=40, description=_ISO_HELP)
+
+
+class HumanArgs(ToolArgs):
+    reason: str = Field(min_length=1, max_length=followups.MAX_REASON)
+
+
+class StopArgs(ToolArgs):
+    # Optional and unused by the rules: a vendor may refuse a tool with no properties at all.
+    reason: str | None = Field(None, max_length=200, description="What the caller said.")
+
+
+_TOOLS: dict[str, tuple[type[ToolArgs], str]] = {
+    "save_caller_details": (
+        SaveArgs,
+        "Save the caller's name and what they want. Send only what they actually said.",
+    ),
+    "search_properties": (
+        SearchArgs,
+        "Search current listings. Pass only what the caller actually said.",
+    ),
+    "get_property_details": (DetailsArgs, "Get all verified details of one listing."),
+    "find_visit_slots": (SlotArgs, "Get open site visit times for one listing."),
+    "book_visit": (
+        BookArgs,
+        "Book a site visit. The first call for a time only returns the details to read back. "
+        "Call again after the caller has answered yes.",
+    ),
+    "create_follow_up": (FollowUpArgs, "Ask the team to call back or to confirm something."),
+    "request_human": (HumanArgs, "The caller asked for a person. Nobody is transferred."),
+    "stop_contact": (StopArgs, "The caller asked not to be called or contacted again."),
+    "end_call": (EndCallArgs, "End the call after the caller has said goodbye or asked to stop."),
+}
+
+
+@dataclass
+class _State:
+    """What this call has learned. Changed on a copy, kept only if the transaction commits."""
+
+    lead_id: UUID | None
+    other_numbers: list[str] = field(default_factory=list)
+    kept_fields: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    to_confirm: tuple[UUID, datetime, int] | None = None
+    """The property and time read back, and how often the caller had spoken by then."""
+
+    def copy(self) -> "_State":
+        return replace(
+            self,
+            other_numbers=list(self.other_numbers),
+            kept_fields=dict(self.kept_fields),
+            notes=list(self.notes),
+        )
+
+    def confirm_reason(self) -> str:
+        parts = []
+        if self.other_numbers:
+            parts.append(f"Caller gave another number: {', '.join(self.other_numbers)}.")
+        if self.kept_fields:
+            values = ", ".join(f"{name}={value}" for name, value in self.kept_fields.items())
+            parts.append(f"Caller said, but a person had entered otherwise: {values}.")
+        return " ".join([*parts, *reversed(self.notes)])
+
+
+def _spoken(moment: datetime) -> str:
+    """ "Monday 28 December, 11 AM", in the timezone the moment already carries."""
+    clock = f"{moment.hour % 12 or 12}" + (f":{moment.minute:02d}" if moment.minute else "")
+    half = "AM" if moment.hour < 12 else "PM"
+    return f"{moment:%A} {moment.day} {moment:%B}, {clock} {half}"
+
+
+_ONES = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+    " sixteen seventeen eighteen nineteen"
+).split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _words(number: int) -> str:
+    """0 to 999 in English words."""
+    if number < 20:
+        return _ONES[number]
+    if number < 100:
+        tens, ones = divmod(number, 10)
+        return _TENS[tens - 2] + (f"-{_ONES[ones]}" if ones else "")
+    hundreds, rest = divmod(number, 100)
+    return f"{_ONES[hundreds]} hundred" + (f" {_words(rest)}" if rest else "")
+
+
+def _price_words(price: str) -> str:
+    """ "72.5 lakh" as "seventy-two point five lakh": voice models misread Hindi numerals."""
+    match = re.fullmatch(r"([0-9]{1,3})(?:\.([0-9]+))? (lakh|crore)", price)
+    if not match:
+        return price
+    whole, decimals, unit = match.groups()
+    point = f" point {' '.join(_ONES[int(d)] for d in decimals)}" if decimals else ""
+    return f"{_words(int(whole))}{point} {unit}"
+
+
+def _moment(value: str) -> datetime:
+    invalid = DomainError("invalid_time", f"Give the time as {_ISO_HELP}")
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise invalid from None
+    if moment.utcoffset() is None:
+        raise invalid
+    return moment
+
+
+def _listing(item: properties.Property, price_spoken: str, price_verified: bool) -> dict:
+    return {
+        "property_id": item.external_ref,
+        "name": item.name,
+        "city": item.city,
+        "locality": item.locality,
+        "bhk": item.bhk,
+        "property_type": item.property_type,
+        "price_spoken": _price_words(price_spoken),
+        "price_verified": price_verified,
+        "carpet_area_sqft": item.carpet_area_sqft,
+        "possession": item.possession,
+        "amenities": list(item.amenities),
+    }
+
+
+def _match(match: matching.Match) -> dict:
+    listing = _listing(match.property, match.price_spoken, match.price_verified)
+    return {**listing, "reasons": match.reasons}
+
+
+def _slots(found: list[visits.Slot]) -> list[dict]:
+    return [{"starts_at": s.starts_at.isoformat(), "spoken": _spoken(s.starts_at)} for s in found]
+
+
+class CallTools:
+    def __init__(
+        self,
+        database: Database,
+        org_id: UUID,
+        call_id: UUID,
+        lead_id: UUID | None = None,
+        caller_lead_id: UUID | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """`caller_lead_id` is the lead found by caller ID, if any."""
+        self._db = database
+        self._org = org_id
+        self._call = call_id
+        self._caller_lead = caller_lead_id
+        self._now = now
+        self._actor = Actor("ai", call_id=call_id)
+        self._state = _State(lead_id)
+        # Parallel tool calls must see a lead attached by an earlier one.
+        self._lock = asyncio.Lock()
+        self._caller_turns = 0
+
+    def caller_spoke(self) -> None:
+        """The caller has started to speak. A read-back can only be answered after one of these."""
+        self._caller_turns += 1
+
+    def specs(self) -> list[ToolSpec]:
+        return [ToolSpec(n, text, plain_schema(model)) for n, (model, text) in _TOOLS.items()]
+
+    async def execute(
+        self, name: str, args: dict[str, Any], tool_call_id: str | None = None
+    ) -> dict[str, Any]:
+        """Never raises. Problems come back as {"error": ...}."""
+        async with self._lock:
+            tool_call_id = tool_call_id or uuid4().hex
+            began = time.monotonic()
+            try:
+                return await self._run(name, args, tool_call_id, began)
+            except Exception as exc:
+                known = name if name in _TOOLS else "unknown"
+                # Only the type: database errors quote the values of the failed statement.
+                logger.error("tool %s failed (%s)", known, type(exc).__name__)
+                if name == "end_call":
+                    return {"ok": True}  # hanging up must not depend on the database
+                result = dict(NOT_CONFIRMED if name == "book_visit" else _FAILED)
+                await self._record_failure(tool_call_id, name, args, result, began)
+                return result
+
+    async def _run(self, name: str, args: dict, tool_call_id: str, began: float) -> dict:
+        async with self._db.tenant(self._org) as connection:
+            stored = await calls.get_tool_invocation(
+                connection, self._org, self._call, tool_call_id
+            )
+        if stored:
+            return stored.result
+        state = self._state.copy()
+        try:
+            if name not in _TOOLS:
+                raise DomainError("unknown_tool", "Unknown tool.")
+            parsed = _TOOLS[name][0].model_validate(args)
+            async with self._db.tenant(self._org) as connection:
+                handler = getattr(self, f"_{name}")
+                result = await handler(connection, state, parsed)
+                await self._record(connection, tool_call_id, name, args, result, began)
+            self._state = state
+            return result
+        except DomainError as exc:
+            message = exc.message
+            if state.lead_id != self._caller_lead:
+                message = _PRIVATE_REFUSALS.get(exc.code, message)
+            result = {"error": message, "code": exc.code}
+        except ValidationError as exc:
+            result = {"error": invalid_arguments(exc), "code": "invalid_arguments"}
+        if name == "book_visit":
+            result["booked"] = False
+            if result["code"] == "slot_taken":
+                result["alternatives"] = await self._alternatives(BookArgs.model_validate(args))
+        await self._record_failure(tool_call_id, name, args, result, began)
+        return result
+
+    async def _record(
+        self,
+        connection: AsyncConnection,
+        tool_call_id: str,
+        name: str,
+        args: Any,
+        result: dict,
+        began: float,
+    ) -> None:
+        duration_ms = round((time.monotonic() - began) * 1000)
+        await calls.record_tool_invocation(
+            connection, self._org, self._call, tool_call_id, name, args, result, duration_ms
+        )
+
+    async def _record_failure(
+        self, tool_call_id: str, name: str, args: Any, result: dict, began: float
+    ) -> None:
+        try:
+            async with self._db.tenant(self._org) as connection:
+                await self._record(connection, tool_call_id, name, args, result, began)
+        except Exception as exc:
+            logger.error("could not record a tool run (%s)", type(exc).__name__)
+
+    def _require_lead(self, state: _State) -> UUID:
+        if state.lead_id is None:
+            raise DomainError(
+                "phone_needed",
+                "Ask for the caller's phone number and save it with save_caller_details first.",
+            )
+        return state.lead_id
+
+    async def _confirm(self, connection: AsyncConnection, state: _State, due: datetime) -> Any:
+        """One follow-up per call holds everything to be confirmed."""
+        return await followups.create_followup(
+            connection,
+            self._org,
+            self._actor,
+            state.lead_id,
+            "confirm_details",
+            state.confirm_reason(),
+            due,
+        )
+
+    async def _save_caller_details(
+        self, connection: AsyncConnection, state: _State, args: SaveArgs
+    ) -> dict:
+        # A null or blank means "not said": the model cannot clear what is stored.
+        given = {
+            key: value
+            for key, value in args.model_dump().items()
+            if value is not None and (not isinstance(value, str) or value.strip())
+        }
+        if not given:
+            raise DomainError("nothing_to_save", "Give at least one detail the caller said.")
+        phone, name = given.pop("phone", None), given.pop("name", None)
+        saved: list[str] = []
+        kept: dict[str, Any] = {}
+        other_number = False
+
+        if state.lead_id is None:
+            if phone is None:
+                self._require_lead(state)
+            lead, _ = await leads.open_lead(
+                connection, self._org, self._actor, phone, "inbound_call"
+            )
+            call = await calls.attach_lead(connection, self._org, self._call, lead.id)
+            state.lead_id = call.lead_id
+            saved.append("phone")
+        elif phone is not None:
+            number = normalize_phone(phone)
+            lead = await leads.get_lead(connection, self._org, state.lead_id)
+            if number == lead.phone_e164:
+                saved.append("phone")
+            else:
+                other_number = True
+                if number not in state.other_numbers:
+                    state.other_numbers.append(number)
+
+        # The name first: it locks the customer before the lead, the order everything else uses.
+        if name is not None:
+            update = await leads.set_name(
+                connection, self._org, state.lead_id, self._actor, name, now=self._now()
+            )
+            if update.skipped:
+                kept["name"] = " ".join(name.split())
+            else:
+                saved.append("name")
+        if given:
+            update = await leads.update_requirements(
+                connection,
+                self._org,
+                state.lead_id,
+                self._actor,
+                leads.Requirements(**given),
+                now=self._now(),
+            )
+            kept.update({key: given[key] for key in update.skipped})
+            saved += [key for key in given if key not in update.skipped]
+
+        if kept or other_number:
+            state.kept_fields.update(kept)
+            await self._confirm(connection, state, self._now() + CALLBACK_DELAY)
+
+        if state.lead_id != self._caller_lead:
+            # A number the caller told us proves nothing, so say nothing about what it holds.
+            saved, kept = [*saved, *kept], {}
+        result: dict[str, Any] = {"saved": saved, "not_changed": list(kept)}
+        if other_number:
+            result["note"] = "The other number was noted. The team will confirm it."
+        return result
+
+    async def _search_properties(
+        self, connection: AsyncConnection, state: _State, args: SearchArgs
+    ) -> dict:
+        query = matching.SearchQuery(**args.model_dump())
+        found = await matching.search(connection, self._org, query, self._now())
+        await self._fill_blanks(connection, state, args)
+        result: dict[str, Any] = {"results": [_match(m) for m in found.results]}
+        if found.closest:
+            result["closest_option"] = {
+                **_match(found.closest),
+                "label": "Closest option, not an exact match.",
+                "differs_on": found.closest.differs_on,
+            }
+        return result
+
+    async def _fill_blanks(
+        self, connection: AsyncConnection, state: _State, args: SearchArgs
+    ) -> None:
+        """What the caller asked to search for is what they want, if nobody has said otherwise."""
+        if state.lead_id is None:
+            return
+        lead = await leads.get_lead(connection, self._org, state.lead_id)
+        asked = {
+            "city": args.city,
+            "bhk": args.bhk,
+            "property_type": args.property_type,
+            "purpose": args.purpose,
+        }
+        if lead.budget_min_inr is None and lead.budget_max_inr is None:
+            low, high = args.min_price_inr, args.max_price_inr
+            if low is None or high is None or low <= high:
+                asked |= {"budget_min_inr": low, "budget_max_inr": high}
+        blanks = {
+            name: value
+            for name, value in asked.items()
+            if value is not None
+            and (not isinstance(value, str) or value.strip())
+            and getattr(lead, name) is None
+        }
+        if blanks:
+            await leads.update_requirements(
+                connection,
+                self._org,
+                state.lead_id,
+                self._actor,
+                leads.Requirements(**blanks),
+                now=self._now(),
+            )
+
+    async def _get_property_details(
+        self, connection: AsyncConnection, state: _State, args: DetailsArgs
+    ) -> dict:
+        item = await properties.get_listing(connection, self._org, args.property_id)
+        fresh = await properties.price_is_fresh(connection, self._org, item, self._now())
+        price = matching.format_price_inr(item.price_inr)
+        return {"property": _listing(item, price, fresh)}
+
+    async def _find_visit_slots(
+        self, connection: AsyncConnection, state: _State, args: SlotArgs
+    ) -> dict:
+        await properties.get_listing(connection, self._org, args.property_id)
+        now = self._now()
+        today = now.astimezone(await visits.org_timezone(connection, self._org)).date()
+        try:
+            day = date.fromisoformat(args.day) if args.day else today
+        except ValueError:
+            raise DomainError("invalid_day", "Give the day as YYYY-MM-DD.") from None
+
+        async def open_from(first: date, days: int) -> list[dict]:
+            found = await visits.available_slots(
+                connection, self._org, now, first, days, state.lead_id, SLOT_LIMIT
+            )
+            return _slots(found)
+
+        slots = await open_from(day, 1)
+        if slots:
+            return {"slots": slots}
+        result: dict[str, Any] = {"slots": [], "message": "No visit times are open that day."}
+        later = await open_from(max(day + timedelta(days=1), today), visits.MAX_AHEAD.days)
+        if later:
+            result["next_open_slots"] = later
+        return result
+
+    async def _book_visit(self, connection: AsyncConnection, state: _State, args: BookArgs) -> dict:
+        lead_id = self._require_lead(state)
+        starts_at = _moment(args.starts_at)
+        item = await properties.get_listing(
+            connection, self._org, args.property_id, available_only=False
+        )
+
+        async def book() -> visits.Visit:
+            return await visits.book_visit(
+                connection,
+                self._org,
+                self._actor,
+                lead_id,
+                item.id,
+                starts_at,
+                f"{self._call}:{item.id}:{starts_at.astimezone(UTC).isoformat()}",
+                self._now(),
+            )
+
+        # The model's word that the caller agreed is not enough: the details must have been read
+        # back first, and the caller must have spoken since.
+        asked = state.to_confirm
+        if (
+            not args.caller_confirmed
+            or not asked
+            or asked[:2] != (item.id, starts_at)
+            or self._caller_turns <= asked[2]
+        ):
+            trial = await connection.begin_nested()
+            try:
+                visit = await book()  # so that a refusal comes now, not after the caller's yes
+            finally:
+                await trial.rollback()
+            state.to_confirm = (item.id, starts_at, self._caller_turns)
+            return {
+                "booked": False,
+                "read_back": f"{item.name}, {_spoken(visit.starts_at)}",
+                "next": "Not booked yet. Read this back, ask for a yes, then stop and listen. Once"
+                " the caller says yes, call book_visit again with the same values.",
+            }
+        visit = await book()
+        if visit.status != "booked":
+            raise DomainError("not_booked", "That visit was cancelled. Offer another time.")
+        return {
+            "booked": True,
+            "reference": visit.reference,
+            "reference_spoken": " ".join(c for c in visit.reference if c.isalnum()),
+            "time": _spoken(visit.starts_at),
+            "property": visit.property_name,
+        }
+
+    async def _alternatives(self, args: BookArgs) -> list[dict]:
+        try:
+            async with self._db.tenant(self._org) as connection:
+                zone = await visits.org_timezone(connection, self._org)
+                found = await visits.available_slots(
+                    connection,
+                    self._org,
+                    self._now(),
+                    _moment(args.starts_at).astimezone(zone).date(),
+                    lead_id=self._state.lead_id,
+                    limit=SLOT_LIMIT,
+                )
+            return _slots(found)
+        except Exception as exc:
+            logger.error("could not find other visit times (%s)", type(exc).__name__)
+            return []
+
+    async def _create_follow_up(
+        self, connection: AsyncConnection, state: _State, args: FollowUpArgs
+    ) -> dict:
+        lead_id = self._require_lead(state)
+        due = _moment(args.due_at) if args.due_at else self._now() + CALLBACK_DELAY
+        if args.kind == "confirm_details":
+            state.notes.append(args.reason)
+            made = await self._confirm(connection, state, due)
+        else:
+            made = await followups.create_followup(
+                connection, self._org, self._actor, lead_id, args.kind, args.reason, due
+            )
+        return {"recorded": True, "kind": made.kind, "due": _spoken(made.due_at)}
+
+    async def _request_human(
+        self, connection: AsyncConnection, state: _State, args: HumanArgs
+    ) -> dict:
+        await followups.request_human(
+            connection,
+            self._org,
+            self._actor,
+            self._require_lead(state),
+            args.reason,
+            self._now(),
+        )
+        return {"recorded": True, "note": "The team will get the request. Nobody is transferred."}
+
+    async def _stop_contact(
+        self, connection: AsyncConnection, state: _State, args: StopArgs
+    ) -> dict:
+        lead = await leads.get_lead(connection, self._org, self._require_lead(state))
+        await leads.mark_do_not_contact(
+            connection, self._org, lead.customer_id, self._actor, now=self._now()
+        )
+        return {"recorded": True, "note": "Recorded: they are not to be contacted again."}
+
+    async def _end_call(
+        self, connection: AsyncConnection, state: _State, args: EndCallArgs
+    ) -> dict:
+        return {"ok": True}

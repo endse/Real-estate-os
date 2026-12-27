@@ -5,6 +5,7 @@ import base64
 import json
 
 import numpy as np
+from sqlalchemy import text
 
 from app.settings import Settings
 from app.voice import exotel
@@ -45,16 +46,18 @@ def media_in(pcm: bytes) -> dict:
     return {"event": "media", "media": {"payload": base64.b64encode(pcm).decode()}}
 
 
-def start_in(sample_rate: str = "8000", caller: str = CALLER) -> dict:
+def start_in(
+    sample_rate: str = "8000", caller: str = CALLER, called: str = CALLED, call_sid: str = "CA1"
+) -> dict:
     return {
         "event": "start",
         "stream_sid": "MZ1",
         "start": {
             "stream_sid": "MZ1",
-            "call_sid": "CA1",
+            "call_sid": call_sid,
             "account_sid": "AC1",
             "from": caller,
-            "to": CALLED,
+            "to": called,
             "media_format": {"encoding": "base64", "sample_rate": sample_rate},
         },
     }
@@ -66,6 +69,34 @@ def start_message(caller: str = CALLER) -> exotel.Start:
 
 def settings(tmp_path, **overrides) -> Settings:
     return Settings(_env_file=None, data_dir=str(tmp_path), **overrides)
+
+
+async def rows(owner, sql: str, **values) -> list:
+    """Run SQL as the owner, which sees every organisation. For setup and for checking."""
+    async with owner.begin() as connection:
+        result = await connection.execute(text(sql), values)
+        return result.all() if result.returns_rows else []
+
+
+async def add_property(owner, org, ref: str = "GA-1", **overrides) -> None:
+    values = {
+        "name": "Green Acres",
+        "city": "Pune",
+        "locality": "Baner",
+        "price": 9_000_000,
+        "published": True,
+        "available": True,
+        **overrides,
+    }
+    await rows(
+        owner,
+        "INSERT INTO properties (org_id, external_ref, name, city, locality, property_type, bhk,"
+        " price_inr, published, available) VALUES (:org, :ref, :name, :city, :locality,"
+        " 'apartment', 2, :price, :published, :available)",
+        org=org.id,
+        ref=ref,
+        **values,
+    )
 
 
 class FakeWebSocket:
@@ -103,6 +134,7 @@ class FakeProvider:
         self.config: base.SessionConfig | None = None
         self.audio: list[bytes] = []
         self.results: list[tuple[str, dict]] = []
+        self.instructions: list[str] = []
         self.queue: asyncio.Queue = asyncio.Queue()
         self.closed = False
 
@@ -125,6 +157,9 @@ class FakeProvider:
             yield event
             if isinstance(event, base.Closed):
                 return
+
+    async def send_instruction(self, text: str) -> None:
+        self.instructions.append(text)
 
     async def send_tool_result(self, call_id: str, result: dict) -> None:
         self.results.append((call_id, result))

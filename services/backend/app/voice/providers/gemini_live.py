@@ -45,6 +45,8 @@ class GeminiLiveProvider(WebsocketProvider):
         voice: str,
         language: str,
         silence_ms: int,
+        start_sensitivity: str = "LOW",
+        end_sensitivity: str = "LOW",
         url: str = _URL,
         connect_timeout: float = 10.0,
     ) -> None:
@@ -53,6 +55,8 @@ class GeminiLiveProvider(WebsocketProvider):
         self._voice = voice
         self._language = language
         self._silence_ms = silence_ms
+        self._start_sensitivity = start_sensitivity
+        self._end_sensitivity = end_sensitivity
         self._upsampler = StreamResampler(SAMPLE_RATE, _INPUT_RATE)
         self._downsampler = StreamResampler(_OUTPUT_RATE, SAMPLE_RATE)
         self._calls: dict[str, str] = {}  # unanswered call id -> function name
@@ -77,6 +81,8 @@ class GeminiLiveProvider(WebsocketProvider):
             "outputAudioTranscription": {},
             "realtimeInputConfig": {
                 "automaticActivityDetection": {
+                    "startOfSpeechSensitivity": f"START_SENSITIVITY_{self._start_sensitivity}",
+                    "endOfSpeechSensitivity": f"END_SENSITIVITY_{self._end_sensitivity}",
                     "silenceDurationMs": self._silence_ms,
                     "prefixPaddingMs": 200,
                 }
@@ -102,6 +108,10 @@ class GeminiLiveProvider(WebsocketProvider):
                 raise ProviderConnectError(f"vendor error {error.code}: {error.message}")
         # Gemini only speaks first if prompted.
         await self._send({"realtimeInput": {"text": config.greeting_instruction}}, ws)
+
+    async def send_instruction(self, text: str) -> None:
+        if not (self._closing or self._finished or self._ws is None):
+            await self._send({"realtimeInput": {"text": text}})
 
     async def send_audio(self, pcm: bytes) -> None:
         if self._closing or self._finished or self._ws is None:

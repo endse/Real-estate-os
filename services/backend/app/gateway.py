@@ -8,24 +8,32 @@ import hmac
 import logging
 import secrets
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from starlette.requests import HTTPConnection, Request
 
+from app.db import Database
 from app.settings import Settings, get_settings
+from app.tools.call_tools import CallTools
 from app.tools.registry import ToolRegistry
-from app.voice import exotel
+from app.voice import call_store, exotel
 from app.voice.providers import base
 from app.voice.session import CallSession
 
 logger = logging.getLogger(__name__)
 
 START_TIMEOUT_S = 5.0
+SETUP_TIMEOUT_S = 5.0
 DEV_PAGE = Path(__file__).parent / "static" / "dev_talk.html"
-DEV_BASE_URL = "http://localhost:8080"
+DEV_BASE_URL = "http://localhost:8090"
 
 ProviderFactory = Callable[[Settings], base.VoiceProvider]
 
@@ -69,12 +77,29 @@ def create_app(
     provider_factory: ProviderFactory = _default_factory,
     clock: Callable[[], float] = time.monotonic,
     start_timeout_s: float = START_TIMEOUT_S,
+    database: Database | None = None,
 ) -> FastAPI:
+    """Without a database (none passed, DATABASE_URL unset) calls use sample data and JSON logs.
+
+    A database passed in belongs to the caller and is not disposed of here.
+    """
     settings = settings or get_settings()
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    url = settings.database_url.get_secret_value() if settings.database_url else ""
+    owned = Database(url) if database is None and url else None
+    database = database or owned
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owned:
+                await owned.dispose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     tools = ToolRegistry()
 
-    async def handle_call(websocket: WebSocket) -> None:
+    async def handle_call(websocket: WebSocket, dev: bool = False) -> None:
         await websocket.accept()
         try:
             start = await asyncio.wait_for(_wait_for_start(websocket), start_timeout_s)
@@ -89,7 +114,61 @@ def create_app(
         except Exception as exc:
             logger.error("could not create voice provider (%s)", type(exc).__name__)
             return await _close(websocket, 1011, "voice provider unavailable; check settings")
-        await CallSession(websocket, start, provider, tools, settings, clock=clock).run()
+        if database is None:
+            await CallSession(websocket, start, provider, tools, settings, clock=clock).run()
+        else:
+            await handle_stored_call(websocket, start, provider, database, dev)
+
+    async def handle_stored_call(
+        websocket: WebSocket,
+        start: exotel.Start,
+        provider: base.VoiceProvider,
+        database: Database,
+        dev: bool,
+    ) -> None:
+        if dev:
+            # The browser phone has no real numbers, and every visit to it is a new call.
+            start = replace(
+                start,
+                to_number=settings.dev_line,
+                from_number=settings.dev_caller or f"+919800{secrets.randbelow(10**6):06d}",
+                call_sid=f"dev-{uuid.uuid4().hex}",
+            )
+        try:
+            opened = await asyncio.wait_for(
+                call_store.open_call(
+                    database,
+                    start,
+                    telephony_provider="dev" if dev else "exotel",
+                    voice_provider=provider.name,
+                    voice_model=provider.model,
+                    now=datetime.now(UTC),
+                ),
+                SETUP_TIMEOUT_S,
+            )
+        except call_store.UnknownLine:
+            logger.warning("refused a call to unknown line %s", exotel.mask_number(start.to_number))
+            return await _close(websocket, 1008, "unknown line")
+        except call_store.CallAlreadyEnded:
+            return await _close(websocket, 1008, "call already ended")
+        except Exception as exc:
+            logger.error("could not set up the call (%s)", type(exc).__name__)
+            return await _close(websocket, 1011, "call setup failed")
+        call_tools = CallTools(
+            database, opened.org_id, opened.call_id, opened.lead_id, opened.caller_lead_id
+        )
+        await CallSession(
+            websocket,
+            start,
+            provider,
+            call_tools,
+            settings,
+            clock=clock,
+            context=opened.context,
+            save=partial(call_store.save_call, database, opened),
+            call_id=opened.call_id.hex,
+            recording_path=f"recordings/{opened.org_id}/{opened.call_id}.wav",
+        ).run()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -125,7 +204,7 @@ def create_app(
         async def dev_ws(websocket: WebSocket) -> None:
             if not allowed(websocket):
                 return await websocket.close(code=1008)
-            await handle_call(websocket)
+            await handle_call(websocket, dev=True)
 
     return app
 

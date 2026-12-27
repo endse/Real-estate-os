@@ -1,7 +1,9 @@
+from datetime import datetime
+
 import pytest
 from fakes import settings
 
-from app.agent.persona import PROMPT_DIR, build_session_config
+from app.agent.persona import PROMPT_DIR, CallContext, build_session_config
 from app.tools.registry import ToolRegistry
 
 
@@ -26,3 +28,24 @@ def test_unfilled_placeholder_fails_loudly(tmp_path):
     (tmp_path / "live_v1.md").write_text("Hello $unknown", "utf-8")
     with pytest.raises(KeyError):
         build_session_config(settings(tmp_path), [], prompt_dir=tmp_path)
+
+
+def test_a_call_with_context_uses_the_booking_prompts(tmp_path):
+    context = CallContext(
+        "Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5), {"name": "Ravi $agent_name"}
+    )
+    config = build_session_config(settings(tmp_path), [], context=context)
+    assert "You are Asha, the AI phone assistant for Skyline Homes" in config.live_instructions
+    for text in (config.live_instructions, config.backend_instructions):
+        assert "Sunday 27 December 2026, 17:05" in text
+        assert '{"name": "Ravi $agent_name"}' in text  # caller data is never expanded
+    assert "book_visit" in config.backend_instructions
+    assert "Asha, the AI assistant of Skyline Homes" in config.greeting_instruction
+
+
+def test_nothing_known_is_said_plainly(tmp_path):
+    context = CallContext("Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5))
+    assert (
+        "instructions): nothing"
+        in build_session_config(settings(tmp_path), [], context=context).live_instructions
+    )

@@ -1,4 +1,4 @@
-"""One JSON file per call, plus a stereo recording for consenting test numbers only."""
+"""One JSON file per call, plus a stereo recording unless recording is switched off."""
 
 import asyncio
 import json
@@ -28,23 +28,6 @@ def redact(value: Any) -> Any:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 6_000_000_000:
         return mask_number(str(value))  # an Indian mobile number, not a price
     return value
-
-
-def _normalise(number: str) -> str:
-    digits = "".join(c for c in number if c.isdigit())
-    if number.strip().startswith("+"):
-        return digits
-    if len(digits) == 11 and digits.startswith("0"):
-        return "91" + digits[1:]
-    return "91" + digits if len(digits) == 10 else digits
-
-
-def may_record(number: str | None, allowed: str) -> bool:
-    """True only if this full number is on the consent list (comma-separated E.164)."""
-    if not number or not _normalise(number):
-        return False
-    listed = {_normalise(item) for item in allowed.split(",") if item.strip()}
-    return _normalise(number) in listed
 
 
 class Recorder:
@@ -90,13 +73,16 @@ class Recorder:
 
 
 class CallLog:
-    def __init__(self, start: Start, provider: str, model: str, data_dir: str) -> None:
-        self.call_id = uuid.uuid4().hex
+    def __init__(
+        self, start: Start, provider: str, model: str, data_dir: str, call_id: str | None = None
+    ) -> None:
+        self.call_id = call_id or uuid.uuid4().hex
         self._dir = Path(data_dir)
         self._started = datetime.now(UTC)
-        self._turns: list[tuple[str, list[str]]] = []
+        self._turns: list[tuple[str, list[str], int | None]] = []
         self.tool_calls: list[dict] = []
         self.errors: list[str] = []
+        self.interruptions: list[float] = []  # seconds into the call
         self.usage: dict | None = None
         self._header = {
             "call_id": self.call_id,
@@ -109,14 +95,33 @@ class CallLog:
             "model": model,
         }
 
-    def transcript(self, speaker: str, text: str) -> None:
+    def transcript(self, speaker: str, text: str, at_ms: int | None = None) -> None:
+        """`at_ms` is how far into the call this fragment arrived; a turn keeps its first."""
         if not self._turns or self._turns[-1][0] != speaker:
-            self._turns.append((speaker, []))
+            self._turns.append((speaker, [], at_ms))
         self._turns[-1][1].append(text)
 
-    async def write(self, end_reason: str, metrics: dict, recorder: Recorder | None) -> Path:
+    def turns(self) -> list[tuple[str, str, int | None]]:
+        """(speaker, text, start in ms), unredacted: for the database only."""
+        return [(speaker, "".join(parts), start) for speaker, parts, start in self._turns]
+
+    def _name(self) -> str:
+        return f"{self._started:%Y%m%dT%H%M%S}-{self.call_id}"
+
+    async def write_recording(self, recorder: Recorder, relative: str) -> None:
+        """`relative` to the data directory, and built only from values the backend made."""
+        await asyncio.to_thread(recorder.write, self._dir / relative)
+
+    async def write(
+        self,
+        end_reason: str,
+        metrics: dict,
+        recorder: Recorder | None,
+        recording: str | None = None,
+    ) -> Path:
+        """`recording` names a file already written; `recorder` is one still to be written."""
         ended = datetime.now(UTC)
-        name = f"{self._started:%Y%m%dT%H%M%S}-{self.call_id}"
+        name = self._name()
         record = {
             **self._header,
             "started_at": self._started.isoformat(),
@@ -124,14 +129,14 @@ class CallLog:
             "duration_s": round((ended - self._started).total_seconds(), 3),
             "end_reason": end_reason,
             "transcript": [
-                {"speaker": speaker, "text": redact("".join(parts))}
-                for speaker, parts in self._turns
+                {"speaker": speaker, "text": redact(text)} for speaker, text, _ in self.turns()
             ],
             "tool_calls": redact(self.tool_calls),
             "errors": redact(self.errors),
+            "interruptions_at_s": self.interruptions,
             "metrics": metrics,
             "usage": self.usage,
-            "recording": f"{name}.wav" if recorder else None,
+            "recording": f"{name}.wav" if recorder else recording,
         }
         return await asyncio.to_thread(self._write, name, record, recorder)
 

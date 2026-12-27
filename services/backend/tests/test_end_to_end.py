@@ -117,4 +117,4 @@ async def test_a_whole_call(tmp_path):
     assert [turn["text"] for turn in log["transcript"]] == ["Namaste", "Pune mein flat"]
     assert log["metrics"]["barge_in_stop_ms"]["count"] == 1
     assert 0 <= log["metrics"]["first_audio_ms"] < 2000
-    assert not list(tmp_path.glob("recordings/*"))
+    assert (tmp_path / "recordings" / log["recording"]).exists()

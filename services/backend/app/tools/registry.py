@@ -12,11 +12,11 @@ DATA_PATH = Path(__file__).parent / "sample_properties.json"
 MAX_RESULTS = 3
 
 
-class _Args(BaseModel):
+class ToolArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class SearchArgs(_Args):
+class SearchArgs(ToolArgs):
     city: str | None = Field(None, max_length=60)
     locality: str | None = Field(None, max_length=60)
     bhk: int | None = Field(None, ge=1, le=10)
@@ -26,15 +26,15 @@ class SearchArgs(_Args):
     purpose: Literal["live_in", "investment"] | None = None
 
 
-class DetailsArgs(_Args):
+class DetailsArgs(ToolArgs):
     property_id: str = Field(max_length=40)
 
 
-class EndCallArgs(_Args):
+class EndCallArgs(ToolArgs):
     reason: str = Field(max_length=200)
 
 
-_TOOLS: dict[str, tuple[type[_Args], str]] = {
+_TOOLS: dict[str, tuple[type[ToolArgs], str]] = {
     "search_properties": (
         SearchArgs,
         "Search current listings. Pass only what the caller actually said.",
@@ -44,7 +44,7 @@ _TOOLS: dict[str, tuple[type[_Args], str]] = {
 }
 
 
-def _schema(model: type[_Args]) -> dict[str, Any]:
+def plain_schema(model: type[ToolArgs]) -> dict[str, Any]:
     """A plain JSON Schema that both vendors accept: no titles, defaults or null unions."""
     raw = model.model_json_schema()
     properties = {}
@@ -57,15 +57,24 @@ def _schema(model: type[_Args]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": raw.get("required", [])}
 
 
+def invalid_arguments(exc: ValidationError) -> str:
+    problems = "; ".join(
+        f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()
+    )
+    return f"Invalid arguments. {problems}"[:500]
+
+
 class ToolRegistry:
     def __init__(self, data_path: Path = DATA_PATH) -> None:
         listings = json.loads(data_path.read_text(encoding="utf-8"))
         self._listings = {item["property_id"]: item for item in listings}
 
     def specs(self) -> list[ToolSpec]:
-        return [ToolSpec(n, text, _schema(model)) for n, (model, text) in _TOOLS.items()]
+        return [ToolSpec(n, text, plain_schema(model)) for n, (model, text) in _TOOLS.items()]
 
-    def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self, name: str, args: dict[str, Any], tool_call_id: str | None = None
+    ) -> dict[str, Any]:
         """Always returns a dict; problems come back as {"error": ...}."""
         try:
             if name not in _TOOLS:
@@ -78,10 +87,7 @@ class ToolRegistry:
                 return {"property": dict(listing)} if listing else {"error": "Unknown property id."}
             return {"ok": True}
         except ValidationError as exc:
-            problems = "; ".join(
-                f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()
-            )
-            return {"error": f"Invalid arguments. {problems}"[:500]}
+            return {"error": invalid_arguments(exc)}
         except Exception as exc:
             return {"error": f"Tool failed ({type(exc).__name__})."}
 
@@ -102,6 +108,10 @@ class ToolRegistry:
 
     def _search(self, q: SearchArgs) -> dict[str, Any]:
         available = [item for item in self._listings.values() if item["available"]]
+        place = (q.locality or "").strip().casefold()
+        if place in {item["city"].casefold() for item in available}:
+            # The model often sends a city as the locality, which would hide every listing there.
+            q = q.model_copy(update={"locality": None, "city": q.city or q.locality})
         matches = [item for item in available if not self._mismatches(item, q)]
         if matches:
             # Confirmed prices first, then closest to the top of the budget, else cheapest.

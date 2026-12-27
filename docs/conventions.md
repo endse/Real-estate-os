@@ -10,9 +10,11 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Task | Command |
 |---|---|
 | Install | `uv sync` |
+| Database | `docker compose up -d --wait postgres` (from the repo root; port 5433) |
+| Migrate | `uv run alembic upgrade head` |
 | Tests | `uv run pytest -q` |
 | Lint | `uv run ruff check . && uv run ruff format --check .` |
-| Voice gateway | `uv run uvicorn app.gateway:app --port 8080` |
+| Voice gateway | `uv run uvicorn app.gateway:app --port 8090` |
 
 ## Rules
 - Audio inside the app is always PCM16 little-endian mono 8 kHz in 20 ms frames (320 bytes). Convert only inside a provider adapter.
@@ -23,3 +25,12 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 - Settings come from environment variables through `app/settings.py`. Every new one goes in `.env.example`.
 - Time-dependent code takes an injectable clock, so tests do not sleep for real durations.
 - Tests never call real vendors. Use fakes that follow `docs/voice-protocols.md`.
+
+## Database
+- Schema: `migrations/versions/*.sql`. Never edit a migration that has been committed; add a new one.
+- SQL is written by hand with `sqlalchemy.text` and bound parameters. No ORM. Never build SQL from input.
+- All tenant data is reached through `Database.tenant(org_id)`: one transaction, limited by row-level security. `org_id` comes from the login or the dialled number, never from a request body, model output or a tool argument.
+- Business rules live in `app/domain/*`: functions that take an open connection and `org_id`, never commit, and raise `DomainError` with a message safe to show. API routes and voice tools only translate to and from them.
+- Lead changes add an `activities` row; logins, user changes and imports add an `audit_logs` row. Use the helpers in `app/domain/common.py`.
+- Phone numbers are stored as E.164. Money is whole rupees in `bigint`. Times are `timestamptz`, shown in the organisation's timezone.
+- Database tests use the `db`, `owner` and `make_org` fixtures in `tests/conftest.py` and always create their own organisation.
