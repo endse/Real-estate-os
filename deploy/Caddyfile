@@ -1,0 +1,74 @@
+# The only public listener. The host does TLS. There is no access log.
+{
+	admin off
+	auto_https off
+	persist_config off
+	grace_period 5s
+	# Error logs describe the request: no query string and no headers may be in them.
+	log default {
+		format filter {
+			wrap json
+			request>uri regexp \?.* ""
+			request>headers delete
+			resp_headers delete
+		}
+	}
+}
+
+# Which address the login and enquiry limits count.
+#
+# Trust: the API believes X-Forwarded-For only from 127.0.0.1, which is this Caddy, and Caddy
+# always replaces whatever the visitor sent with one address:
+#   CLIENT_IP_HEADER unset: the address that connected to this container.
+#   CLIENT_IP_HEADER set: the value of that header, which the proxy in front of this container
+#     must itself overwrite (on Render: CF-Connecting-IP, set by Cloudflare). If it is missing or
+#     is not a single address, the connecting address is used.
+# X-Forwarded-For from outside is never read. start.py sets VISITOR_SOURCE from CLIENT_IP_HEADER.
+(forward) {
+	reverse_proxy {args[0]} {
+		header_up X-Forwarded-For {visitor}
+	}
+}
+
+(alive) {
+	forward_auth {args[0]} {
+		uri /healthz
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 3s
+		}
+	}
+}
+
+:{$PORT} {
+	map {$VISITOR_SOURCE} {visitor} {
+		~^([0-9a-fA-F.:]+)$ "${1}"
+		default {http.request.remote.host}
+	}
+
+	# The development phone is never public.
+	@dev path /dev /dev/*
+	handle @dev {
+		respond 404
+	}
+
+	handle /healthz {
+		import alive 127.0.0.1:8100
+		import alive 127.0.0.1:8090
+		respond "ok" 200
+	}
+
+	# The only two gateway paths. Upgraded connections are streamed and have no time limit.
+	@voice path /ws/telephony/exotel /ws/browser
+	handle @voice {
+		import forward 127.0.0.1:8090
+	}
+
+	handle /api/* {
+		import forward 127.0.0.1:8100
+	}
+
+	handle {
+		import forward 127.0.0.1:3100
+	}
+}

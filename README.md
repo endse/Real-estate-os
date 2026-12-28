@@ -64,12 +64,14 @@ The logins are saved in `services\backend\var\reviewer-logins.txt`. Sign in with
 | `services/backend/app/tools` | What the agent may do, checked before anything is saved |
 | `services/backend/app/domain` | The business rules, shared by the agent and the CRM |
 | `apps/web` | The CRM and the public enquiry form |
+| `deploy`, `render.yaml` | One container for hosting |
 | `evals` | Scripts and a score sheet for judging calls |
 
 Each company's data is kept apart by the database itself (row-level security), not only by the code.
 
 ## Documents
 - [Pitch guide](docs/pitch-guide.md)
+- [Hosting](docs/hosting.md) on Render and Neon
 - [Conventions and commands](docs/conventions.md), for developers
 - [Enquiry callbacks](docs/callbacks.md) and [AI follow-up calls](docs/ai-followups.md): who may be called, and when
 - [CRM](docs/crm-completion.md) and [design](docs/design.md)

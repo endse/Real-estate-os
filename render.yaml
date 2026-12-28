@@ -1,0 +1,100 @@
+# Render Blueprint. The database is Neon and is not declared here.
+# Values marked sync: false are typed into Render and are never written to this file.
+services:
+  - type: web
+    name: realestate-os
+    runtime: docker
+    region: singapore
+    plan: 1c-2g
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    numInstances: 1
+    autoDeploy: false
+    healthCheckPath: /healthz
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      # The one address setting, such as https://crm.example.com (no path).
+      - key: PUBLIC_URL
+        sync: false
+      # Neon's connection string, as Neon gives it. Used to prepare the database and by the "crm"
+      # command, never by a running server.
+      - key: DATABASE_OWNER_URL
+        sync: false
+      # The restricted role the servers use. The first start creates it with this password.
+      - key: APP_DB_PASSWORD
+        generateValue: true
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: EXOTEL_WS_USER
+        sync: false
+      - key: EXOTEL_WS_PASSWORD
+        sync: false
+      - key: EXOTEL_ACCOUNT_SID
+        sync: false
+      - key: EXOTEL_API_KEY
+        sync: false
+      - key: EXOTEL_API_TOKEN
+        sync: false
+      # off, or test: then only the numbers below can be rung. Typed in, so that a later change
+      # of this file never switches calls on or off.
+      - key: OUTBOUND_MODE
+        sync: false
+      # Comma separated, such as +919876543210.
+      - key: OUTBOUND_TEST_NUMBERS
+        sync: false
+
+      - key: PORT
+        value: "10000"
+      - key: DATA_DIR
+        value: /data
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      - key: EXOTEL_API_HOST
+        value: api.exotel.com
+      - key: VOICE_PROVIDER
+        value: gemini_live
+      - key: AGENT_NAME
+        value: Nira
+      - key: ORG_NAME
+        value: Demo Realty
+      - key: GPT_LIVE_MODEL
+        value: gpt-live-1.2
+      - key: GPT_LIVE_VOICE
+        value: nira
+      - key: GPT_LIVE_SPEECH_EAGERNESS
+        value: low
+      - key: GPT_LIVE_BACKEND_MODEL
+        value: gpt-6-luna
+      - key: SUMMARY_MODEL
+        value: gpt-6-luna
+      - key: GEMINI_LIVE_MODEL
+        value: gemini-4-live
+      - key: GEMINI_LIVE_VOICE
+        value: Sulafat
+      - key: GEMINI_LIVE_LANGUAGE
+        value: hi-IN
+      - key: GEMINI_LIVE_SILENCE_MS
+        value: "500"
+      - key: GEMINI_LIVE_START_SENSITIVITY
+        value: HIGH
+      - key: GEMINI_LIVE_END_SENSITIVITY
+        value: HIGH
+      - key: SESSION_HOURS
+        value: "12"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DEV_CLIENT
+        value: "false"
+      - key: PLAYBACK_LEAD_MS
+        value: "200"
+      - key: BARGE_IN_MS
+        value: "300"
+      - key: MAX_CALL_SECONDS
+        value: "900"
+      - key: RECORD_CALLS
+        value: "true"

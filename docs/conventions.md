@@ -21,6 +21,7 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Allow callbacks | `uv run python -m app.cli record-approval --help` (see `docs/callbacks.md`) |
 | New demo company, with logins for a reviewer | `uv run python -m app.cli prepare-demo` (see `docs/demo-pack.md`) |
 | Demo listings | `uv run python -m app.cli add-demo-properties --org SLUG` (`--unpublish` hides them) |
+| Hosting image (from the repo root) | `docker build -f deploy/Dockerfile -t realestate-os:local .` (see `docs/hosting.md`) |
 | Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
 | Check the web app while it is being served | `NEXT_DIST_DIR=.next-check pnpm check`. Plain `pnpm check` replaces the build in `.next`; the e2e tests use `.next-e2e` |
 

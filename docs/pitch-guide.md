@@ -87,7 +87,7 @@ Exotel must be able to reach the voice server. Until the app is hosted, a tempor
 **For people to ring in:** in Exotel's App Bazaar, make a flow with the **Voicebot** applet, then **Hangup**, and give it to your number. The applet's address is `wss://<EXOTEL_WS_USER>:<EXOTEL_WS_PASSWORD>@<address>.trycloudflare.com/ws/telephony/exotel`. It contains a password, so do not show it on the screen. The tunnel's address changes each time you start it.
 
 ## What is not done yet
-- **Hosting.** It runs on one computer, with a temporary public address for phone calls.
+- **Hosting.** Prepared but not tried: [Hosting](hosting.md). Until then it runs on one computer, with a temporary public address for phone calls.
 - **Permission to call the public.** Written operator approval, a registered sender and a legal check come first. Until then, only listed test numbers are called.
 - **Speed.** Replies take about 1.3 seconds.
 - **Live transfer** to a person during a call.
