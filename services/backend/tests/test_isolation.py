@@ -1,14 +1,13 @@
 """One organisation must never see or touch another's data, whatever the app code does."""
 
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
 from callback_helpers import (
     LIVE,
-    NOW,
     add_form,
     approve,
-    clear_leftovers,
     enable,
     enquire,
     stored,
@@ -112,15 +111,20 @@ async def test_org_is_found_from_the_dialled_number(db, make_org):
         assert await connection.scalar(find, {"line": "+911111111111"}) is None
 
 
+# Claiming callbacks and clearing leftovers work across organisations, so tests running at the
+# same time could take a row dated with their clock. No other test's clock reaches this Monday.
+FAR_AHEAD = datetime(2090, 3, 6, 5, 30, tzinfo=UTC)
+
+
 async def test_callback_rows_stay_in_their_organisation(db, make_org, owner):
     a, b = await make_org(), await make_org()
     await enable(owner, a)
-    await approve(owner, a)
+    await approve(owner, a, end=40_000)  # days, so still valid then
     key, form_id = await add_form(owner, a)
-    await enquire(db, a, form_id)
+    await enquire(db, a, form_id, now=FAR_AHEAD)
     ((row),) = await stored(owner, a)
     async with db.tenant(a.id) as connection:
-        assert await callbacks.start_attempt(connection, a.id, row.id, LIVE, NOW)
+        assert await callbacks.start_attempt(connection, a.id, row.id, LIVE, FAR_AHEAD)
     tables = (
         "enquiry_forms",
         "enquiries",
@@ -138,5 +142,4 @@ async def test_callback_rows_stay_in_their_organisation(db, make_org, owner):
             assert await connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
     with pytest.raises(NotFound):
         async with db.tenant(b.id) as connection:
-            await callbacks.start_attempt(connection, b.id, row.id, LIVE, NOW)
-    await clear_leftovers(owner)
+            await callbacks.start_attempt(connection, b.id, row.id, LIVE, FAR_AHEAD)

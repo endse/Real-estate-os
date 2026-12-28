@@ -1,6 +1,6 @@
 """Lead routes, and the small helpers the other CRM routers share."""
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.deps import Db, SignedIn
-from app.domain import auth, leads, matching, visits
+from app.domain import auth, leads, matching, properties, visits
 from app.domain.common import Actor, DomainError
 
 router = APIRouter(prefix="/api/leads")
@@ -134,7 +134,8 @@ async def get_lead(lead_id: UUID, user: SignedIn, db: Db, now: Now) -> dict:
             "calls": await _rows(
                 connection,
                 "SELECT id, direction, status, end_reason, started_at, ended_at,"
-                " recording_path IS NOT NULL AS has_recording FROM calls"
+                " recording_path IS NOT NULL AS has_recording,"
+                " telephony_provider IN ('dev', 'browser') AS is_test FROM calls"
                 " WHERE org_id = :org AND lead_id = :lead"
                 " ORDER BY started_at DESC, id DESC LIMIT :limit",
                 **key,
@@ -222,4 +223,13 @@ async def lead_matches(lead_id: UUID, user: SignedIn, db: Db, now: Now) -> dict:
             purpose=lead.purpose,
         )
         found = await matching.search(connection, user.org_id, query, now)
+        # The screen shows pictures. The search itself, which calls use too, does not load them.
+        shown = [*found.results, *([found.closest] if found.closest else [])]
+        listings = await properties.with_images(
+            connection, user.org_id, [match.property for match in shown]
+        )
+        shown = [replace(match, property=item) for match, item in zip(shown, listings, strict=True)]
+        found = matching.SearchResult(
+            shown[: len(found.results)], shown[-1] if found.closest else None
+        )
         return await in_org_time(connection, user.org_id, found)

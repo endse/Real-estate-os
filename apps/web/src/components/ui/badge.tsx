@@ -1,11 +1,15 @@
 import { cn } from "@/lib/utils";
 
 const tones = {
-  neutral: "border-stone-300 bg-stone-100 text-stone-800",
-  accent: "border-blue-200 bg-accent-soft text-blue-900",
-  good: "border-green-300 bg-green-50 text-green-900",
-  warn: "border-amber-300 bg-amber-50 text-amber-900",
-  bad: "border-red-300 bg-red-50 text-red-900",
+  neutral: "bg-stone-100 text-stone-800",
+  accent: "bg-coral-soft text-ink",
+  good: "bg-green-100 text-green-900",
+  warn: "bg-amber-100 text-amber-950",
+  // Overdue, danger and do-not-contact only.
+  bad: "bg-danger text-white",
+  hot: "bg-[#ffe1d6] text-[#8a2500]",
+  warm: "bg-[#fff0c2] text-[#6b4700]",
+  cold: "bg-[#dfeafd] text-[#1d4380]",
 };
 
 export type Tone = keyof typeof tones;
@@ -14,7 +18,7 @@ export function Badge({ tone = "neutral", children }: { tone?: Tone; children: R
   return (
     <span
       className={cn(
-        "inline-block whitespace-nowrap rounded border px-1.5 py-0.5 text-xs font-medium",
+        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[0.8125rem] font-semibold",
         tones[tone],
       )}
     >

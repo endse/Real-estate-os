@@ -3,7 +3,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -15,6 +15,9 @@ from app.domain.common import Actor, DomainError, NotFound, record_activity
 from app.domain.visits import org_timezone, require_aware
 
 MAX_PAGE = 100
+MAX_LIVE = 20
+UNBOOKED_VISIT_DELAY = timedelta(hours=1)
+TEST_PROVIDERS = ("dev", "browser")
 
 _CALLS = (
     "SELECT id, customer_id, lead_id, telephony_provider, provider_call_id, direction,"
@@ -49,6 +52,18 @@ class Call:
     recording_path: str | None = None
     """Relative to the data directory."""
     transcript: tuple[Turn, ...] = ()  # filled by get_call and finish_call only
+    is_test: bool = False
+    """Made from the dev phone page or from the CRM, not over a phone network."""
+
+
+@dataclass(frozen=True)
+class LiveCall:
+    id: UUID
+    lead_id: UUID | None
+    lead_name: str | None
+    direction: str
+    is_test: bool
+    started_at: datetime
 
 
 @dataclass(frozen=True)
@@ -96,6 +111,7 @@ def _call(row, zone: ZoneInfo) -> Call:
         metrics=_json(row.metrics),
         usage=_json(row.usage),
         recording_path=row.recording_path,
+        is_test=row.telephony_provider in TEST_PROVIDERS,
     )
 
 
@@ -226,6 +242,14 @@ async def finish_call(
         raise DomainError("invalid_speaker", "The speaker must be caller or agent.")
     # An outbound callback locks its customer and lead before the call row.
     callback = await callbacks.lock_for_call(connection, org_id, call_id)
+    # So does every other call, as the voice tools do: they may still be running.
+    await connection.execute(
+        text(
+            "SELECT 1 FROM leads WHERE id = (SELECT lead_id FROM calls WHERE id = :id)"
+            " FOR NO KEY UPDATE"
+        ),
+        {"id": call_id},
+    )
     row = await _row(connection, call_id, lock=True)
     if row.status != "in_progress":
         return await get_call(connection, org_id, call_id)
@@ -279,7 +303,49 @@ async def finish_call(
             f"{row.direction.title()} call {status}, {seconds // 60} min {seconds % 60} s.",
             {"call_id": call_id, "status": status, "end_reason": end_reason},
         )
+        await _follow_up_unbooked_visit(connection, org_id, call_id, row.lead_id, ended_at)
     return await get_call(connection, org_id, call_id)
+
+
+async def _follow_up_unbooked_visit(
+    connection: AsyncConnection, org_id: UUID, call_id: UUID, lead_id: UUID, ended_at: datetime
+) -> None:
+    """Someone asked about visit times and left without a visit: a person should call them.
+
+    Not if the call already left the team something to do, or they asked not to be contacted.
+    """
+    from app.domain import followups
+
+    asked = (
+        await connection.execute(
+            text(
+                "SELECT p.name FROM tool_invocations t"
+                " LEFT JOIN properties p ON p.org_id = t.org_id"
+                "  AND p.external_ref = t.arguments->>'property_id'"
+                " WHERE t.org_id = :org AND t.call_id = :call"
+                "  AND t.name IN ('find_visit_slots', 'book_visit')"
+                "  AND NOT EXISTS (SELECT 1 FROM followups f WHERE f.call_id = :call)"
+                "  AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.lead_id = :lead AND"
+                "   (v.call_id = :call OR (v.status = 'booked' AND v.starts_at > :ended)))"
+                "  AND NOT EXISTS (SELECT 1 FROM leads l JOIN customers c ON c.id = l.customer_id"
+                "   WHERE l.id = :lead AND c.do_not_contact_at IS NOT NULL)"
+                " ORDER BY t.created_at DESC, t.id DESC LIMIT 1"
+            ),
+            {"org": org_id, "call": call_id, "lead": lead_id, "ended": ended_at},
+        )
+    ).one_or_none()
+    if asked is None:
+        return
+    where = f"visit {asked.name}" if asked.name else "visit a property"
+    await followups.create_followup(
+        connection,
+        org_id,
+        Actor("ai", call_id=call_id),
+        lead_id,
+        "callback",
+        f"Asked to {where}, but no visit was booked on the call. Agree a time.",
+        ended_at + UNBOOKED_VISIT_DELAY,
+    )
 
 
 async def get_tool_invocation(
@@ -375,3 +441,65 @@ async def list_calls(
         at = rows[-1].started_at.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
         next_cursor = f"{at}_{rows[-1].id}"
     return CallPage([_call(row, zone) for row in rows], next_cursor)
+
+
+async def list_live(connection: AsyncConnection, org_id: UUID, since: datetime) -> list[LiveCall]:
+    """Calls in progress that started after `since`, oldest first. No phone numbers."""
+    zone = await org_timezone(connection, org_id)
+    rows = await connection.execute(
+        text(
+            "SELECT c.id, c.lead_id, c.direction, c.telephony_provider, c.started_at,"
+            " u.name AS lead_name FROM calls c"
+            " LEFT JOIN leads l ON l.org_id = c.org_id AND l.id = c.lead_id"
+            " LEFT JOIN customers u ON u.org_id = l.org_id AND u.id = l.customer_id"
+            " WHERE c.org_id = :org AND c.status = 'in_progress' AND c.started_at > :since"
+            " ORDER BY c.started_at, c.id LIMIT :limit"
+        ),
+        {"org": org_id, "since": require_aware(since), "limit": MAX_LIVE},
+    )
+    return [
+        LiveCall(
+            row.id,
+            row.lead_id,
+            row.lead_name,
+            row.direction,
+            row.telephony_provider in TEST_PROVIDERS,
+            row.started_at.astimezone(zone),
+        )
+        for row in rows
+    ]
+
+
+async def find_lost(connection: AsyncConnection, before: datetime) -> list[tuple[UUID, UUID]]:
+    """(org_id, call_id) of calls in progress that started before `before`, in all organisations."""
+    rows = await connection.execute(
+        text("SELECT org_id, call_id FROM find_lost_calls(:before)"), {"before": before}
+    )
+    return [(row.org_id, row.call_id) for row in rows]
+
+
+async def close_lost(
+    connection: AsyncConnection,
+    org_id: UUID,
+    call_id: UUID,
+    now: datetime,
+    max_call: timedelta,
+    recording_path: str | None = None,
+) -> bool:
+    """Closes a call whose gateway was lost. False if it had already ended some other way."""
+    started_at = (await _row(connection, call_id)).started_at
+    # When it really ended is unknown; it cannot have run longer than a call may.
+    ended_at = min(now, started_at + max_call)
+    closed = await finish_call(
+        connection,
+        org_id,
+        call_id,
+        "failed",
+        "lost",
+        ended_at,
+        None,
+        None,
+        [],
+        recording_path=recording_path,
+    )
+    return closed.end_reason == "lost"

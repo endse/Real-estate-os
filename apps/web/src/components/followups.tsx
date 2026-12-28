@@ -10,28 +10,32 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Empty, ErrorNote } from "./ui/states";
 
-function Row({ item, withCustomer }: { item: Followup; withCustomer: boolean }) {
-  const { zone } = useMe();
+export function useComplete(id: string) {
   const client = useQueryClient();
-  const complete = useMutation({
-    mutationFn: () => api(`/followups/${item.id}/complete`, { method: "POST" }),
+  return useMutation({
+    mutationFn: () => api(`/followups/${id}/complete`, { method: "POST" }),
     onSuccess: () => client.invalidateQueries(),
   });
+}
+
+function Row({ item, withCustomer }: { item: Followup; withCustomer: boolean }) {
+  const { zone } = useMe();
+  const complete = useComplete(item.id);
   const who = item.customer_name ?? "Name not known";
   return (
-    <li className="flex flex-wrap items-start justify-between gap-2 py-2.5">
+    <li className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-blush p-3.5">
       <div className="min-w-0 flex-1 basis-52">
         <p className="flex flex-wrap items-center gap-2">
           {withCustomer && (
-            <Link href={`/leads/${item.lead_id}`} className="link font-semibold">
+            <Link href={`/leads/${item.lead_id}`} className="link min-w-0 font-semibold [overflow-wrap:anywhere]">
               {who}
             </Link>
           )}
           <span className="font-medium">{FOLLOWUP_KINDS[item.kind] ?? item.kind}</span>
           {item.overdue && <Badge tone="bad">Overdue</Badge>}
         </p>
-        <p className="break-words">{item.reason}</p>
-        <p className="text-xs text-stone-600">Due {dateTime(item.due_at, zone)}</p>
+        <p className="[overflow-wrap:anywhere]">{item.reason}</p>
+        <p className="text-[0.8125rem] text-stone-600">Due {dateTime(item.due_at, zone)}</p>
         <ErrorNote error={complete.error} />
       </div>
       <Button disabled={complete.isPending} onClick={() => complete.mutate()}>
@@ -51,9 +55,9 @@ export function FollowupList({
   items: Followup[];
   withCustomer?: boolean;
 }) {
-  if (!items.length) return <Empty>No follow-ups waiting.</Empty>;
+  if (!items.length) return <Empty>No follow-ups waiting. New ones appear here.</Empty>;
   return (
-    <ul className="divide-y divide-stone-200">
+    <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
       {items.map((item) => (
         <Row key={item.id} item={item} withCustomer={withCustomer} />
       ))}

@@ -2,8 +2,10 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { AgentSettings } from "@/components/agent-settings";
+import { Staff } from "@/components/staff";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, PageHeader } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
 import { Check, Field } from "@/components/ui/field";
@@ -11,6 +13,7 @@ import { Empty, ErrorNote, Loading } from "@/components/ui/states";
 import { api } from "@/lib/api";
 import { date, time } from "@/lib/format";
 import { useMe } from "@/lib/session";
+import { cn } from "@/lib/utils";
 import type { CallbackSettings, EnquiryForm } from "@/lib/types";
 
 const KEY = ["callback-settings"];
@@ -317,34 +320,77 @@ function AddForm() {
   );
 }
 
+const SECTIONS = [
+  ["agent", "Agent"],
+  ["callbacks", "Callbacks"],
+  ["forms", "Enquiry forms"],
+  ["staff", "Staff"],
+] as const;
+
+// Room above a section that a link has scrolled to.
+const SECTION = "mb-4 flex min-w-0 scroll-mt-4 break-inside-avoid flex-col gap-4 md:mb-[1.375rem]";
+
 function Settings() {
   const settings = useQuery({
     queryKey: KEY,
     queryFn: () => api<CallbackSettings>("/callback-settings"),
   });
   const data = settings.data;
-  return (
+  const waiting = (
     <>
       {settings.isLoading && <Loading what="Loading settings" />}
       <ErrorNote error={settings.error} retry={() => void settings.refetch()} />
-      {data && (
-        <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
-          <div className="flex min-w-0 flex-col gap-4">
-            <Readiness settings={data} />
-            <Rules settings={data} />
-          </div>
+    </>
+  );
+  return (
+    <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:items-start lg:gap-[1.375rem]">
+      <nav aria-label="Settings sections" className="mb-4 lg:sticky lg:top-4 lg:mb-0">
+        <ul className="flex flex-wrap gap-2 lg:flex-col">
+          {SECTIONS.map(([id, label]) => (
+            <li key={id}>
+              <a href={`#${id}`} className={cn(buttonVariants(), "w-full lg:justify-start")}>
+                {label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      {/* Columns balance themselves, so neither half is left empty. */}
+      <div className="min-w-0 lg:columns-2 lg:gap-[1.375rem]">
+        <div id="agent" className={SECTION}>
+          <AgentSettings />
+        </div>
+        <div id="callbacks" className={SECTION}>
+          {data ? (
+            <>
+              <Readiness settings={data} />
+              <Rules settings={data} />
+            </>
+          ) : (
+            <Card title="Callbacks">{waiting}</Card>
+          )}
+        </div>
+        <div id="forms" className={SECTION}>
           <Card title="Enquiry forms">
-            {!data.forms.length && <Empty>No forms yet.</Empty>}
-            <ul className="divide-y divide-stone-200">
-              {data.forms.map((form) => (
-                <FormRow key={form.key} form={form} />
-              ))}
-            </ul>
-            <AddForm />
+            {!data && waiting}
+            {data && (
+              <>
+                {!data.forms.length && <Empty>No forms yet.</Empty>}
+                <ul className="divide-y divide-stone-200">
+                  {data.forms.map((form) => (
+                    <FormRow key={form.key} form={form} />
+                  ))}
+                </ul>
+                <AddForm />
+              </>
+            )}
           </Card>
         </div>
-      )}
-    </>
+        <div id="staff" className={SECTION}>
+          <Staff />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -352,7 +398,7 @@ export default function SettingsPage() {
   const { isAdmin } = useMe();
   return (
     <>
-      <PageHeader title="Settings">AI callbacks and enquiry forms.</PageHeader>
+      <PageHeader title="Settings">The agent, AI callbacks, enquiry forms and staff.</PageHeader>
       {isAdmin ? <Settings /> : <Empty>Only an admin can see or change these settings.</Empty>}
     </>
   );

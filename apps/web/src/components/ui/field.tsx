@@ -2,7 +2,7 @@ import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 const control =
-  "w-full min-h-9 rounded-md border border-stone-400 bg-white px-2.5 py-1.5 text-base sm:text-sm";
+  "w-full min-h-10 max-md:min-h-11 rounded-[0.75rem] border border-stone-400 bg-sheet px-3 py-1.5 text-base text-ink md:text-[0.9375rem]";
 
 /** A label tied to its control. The hint is read out with it. */
 export function Field({
@@ -19,7 +19,7 @@ export function Field({
   const id = useId();
   return (
     <div className={cn("flex min-w-0 flex-col gap-1", className)}>
-      <label htmlFor={id} className="text-xs font-semibold text-stone-700">
+      <label htmlFor={id} className="text-[0.8125rem] font-semibold text-stone-700">
         {label}
       </label>
       {children({ id, className: control, "aria-describedby": hint ? `${id}-hint` : undefined })}
@@ -34,7 +34,7 @@ export function Field({
 
 export function Check({ label, ...props }: React.ComponentProps<"input"> & { label: string }) {
   return (
-    <label className="flex min-h-9 items-center gap-2">
+    <label className="flex min-h-9 items-center gap-2 max-md:min-h-11">
       <input type="checkbox" className="size-4 accent-accent" {...props} />
       {label}
     </label>

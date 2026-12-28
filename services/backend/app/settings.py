@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,6 +50,12 @@ class Settings(BaseSettings):
     # The public wss:// address of /ws/telephony/exotel, without credentials.
     exotel_stream_url: str | None = None
 
+    # Calls from the CRM (docs/crm-completion.md, section 7). Unset: there are none. The public
+    # address of the gateway's /ws/browser, such as ws://localhost:8090/ws/browser.
+    browser_call_url: str | None = None
+    # The web origins allowed to open it, comma separated.
+    web_origins: str = "http://localhost:3100"
+
     # The app role, which cannot bypass row-level security. Unset: sample data and JSON logs only.
     database_url: SecretStr | None = None
     # The owner role. Used by migrations and the admin command line, never by a running server.
@@ -70,6 +77,25 @@ class Settings(BaseSettings):
     # Every call is recorded, and the caller is told so in the greeting.
     record_calls: bool = True
     data_dir: str = "var"
+
+    @field_validator("browser_call_url")
+    @classmethod
+    def _browser_url(cls, value: str | None) -> str | None:
+        url = (value or "").strip()
+        if not url:
+            return None
+        parts = urlsplit(url)
+        # The browser opens it as it is, and the token is never part of a URL.
+        if parts.scheme not in ("ws", "wss") or not parts.hostname or "@" in parts.netloc:
+            raise ValueError("BROWSER_CALL_URL must be a ws:// or wss:// address")
+        if parts.query or parts.fragment:
+            raise ValueError("BROWSER_CALL_URL must have no query or fragment")
+        return url
+
+    @property
+    def allowed_origins(self) -> frozenset[str]:
+        origins = (raw.strip().rstrip("/").lower() for raw in self.web_origins.split(","))
+        return frozenset(filter(None, origins))
 
     @field_validator("outbound_test_numbers")
     @classmethod

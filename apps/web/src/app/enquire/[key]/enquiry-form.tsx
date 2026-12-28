@@ -4,6 +4,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import { Initials } from "@/components/initials";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { ErrorNote, Loading } from "@/components/ui/states";
@@ -65,15 +66,26 @@ function Form({ formKey, form }: { formKey: string; form: PublicForm }) {
 
   if (send.isSuccess) {
     return (
-      <div role="status">
-        <p className="text-base font-semibold">Thank you. We have your enquiry.</p>
+      <div role="status" className="py-4 text-center">
+        <svg aria-hidden="true" viewBox="0 0 48 48" className="mx-auto mb-3 size-14">
+          <circle cx="24" cy="24" r="24" fill="#ffe6e2" />
+          <path
+            d="m14 25 7 7 14-15"
+            fill="none"
+            stroke="#3b1233"
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <p className="section-title">Thank you. We have your enquiry.</p>
         <p className="mt-2">You may get a call about it from an AI assistant.</p>
       </div>
     );
   }
 
   return (
-    <form method="post" noValidate className="flex flex-col gap-3" onSubmit={submit}>
+    <form method="post" noValidate className="flex flex-col gap-4" onSubmit={submit}>
       <Field label="Name">
         {(props) => (
           <input {...props} required autoComplete="name" maxLength={120} {...bind("name")} />
@@ -91,23 +103,25 @@ function Form({ formKey, form }: { formKey: string; form: PublicForm }) {
           />
         )}
       </Field>
-      <Field label="City">
-        {(props) => (
-          <input {...props} autoComplete="address-level2" maxLength={60} {...bind("city")} />
-        )}
-      </Field>
-      <Field label="Size (BHK)">
-        {(props) => (
-          <select {...props} {...bind("bhk")}>
-            <option value="">Not sure</option>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>
-                {n} BHK
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="City">
+          {(props) => (
+            <input {...props} autoComplete="address-level2" maxLength={60} {...bind("city")} />
+          )}
+        </Field>
+        <Field label="Size (BHK)">
+          {(props) => (
+            <select {...props} {...bind("bhk")}>
+              <option value="">Not sure</option>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n} BHK
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      </div>
       <Field label="Budget up to" hint="For example 85 lakh or 1.2 crore">
         {(props) => <input {...props} maxLength={30} {...bind("budget")} />}
       </Field>
@@ -120,7 +134,7 @@ function Form({ formKey, form }: { formKey: string; form: PublicForm }) {
           <input type="text" name="website" tabIndex={-1} autoComplete="off" />
         </label>
       </div>
-      <label className="flex items-start gap-2">
+      <label className="flex items-start gap-3 rounded-md bg-blush p-3.5">
         <input
           type="checkbox"
           className="mt-1 size-4 shrink-0 accent-accent"
@@ -130,7 +144,7 @@ function Form({ formKey, form }: { formKey: string; form: PublicForm }) {
         <span className="min-w-0 whitespace-pre-line break-words">{form.consent_text}</span>
       </label>
       <ErrorNote error={problem || (send.error && problemText(send.error))} />
-      <Button type="submit" variant="primary" disabled={send.isPending}>
+      <Button type="submit" variant="primary" className="min-h-12" disabled={send.isPending}>
         {send.isPending ? "Sending…" : "Send enquiry"}
       </Button>
     </form>
@@ -148,24 +162,30 @@ export function EnquiryForm() {
   });
   const missing = form.error instanceof ApiError && form.error.status === 404;
   return (
-    <main className="mx-auto my-4 w-[min(28rem,calc(100vw-1.5rem))] rounded-lg border border-stone-300 bg-white p-4 sm:my-10 sm:p-5">
-      {form.data ? (
-        <>
-          <h1 className="mb-1 break-words text-xl font-semibold">{form.data.org_name}</h1>
-          <p className="mb-4 text-stone-600">Send us your enquiry.</p>
+    <main className="mx-auto my-3 w-[min(32rem,calc(100vw-1.5rem))] overflow-hidden rounded-lg bg-sheet shadow-card sm:my-10">
+      <div className="day-ground flex items-center gap-4 p-5 sm:p-7">
+        {form.data && (
+          <Initials name={form.data.org_name} leadId={null} size={52} className="border-[3px] border-sheet" />
+        )}
+        <div className="min-w-0">
+          <h1 className="page-title [overflow-wrap:anywhere]">
+            {form.data ? form.data.org_name : "Enquiry"}
+          </h1>
+          {form.data && <p className="mt-1">Send us your enquiry.</p>}
+        </div>
+      </div>
+      <div className="p-5 sm:p-7">
+        {form.data ? (
           <Form formKey={formKey} form={form.data} />
-        </>
-      ) : form.error ? (
-        <>
-          <h1 className="mb-1 text-xl font-semibold">Enquiry</h1>
+        ) : form.error ? (
           <ErrorNote
             error={missing ? UNAVAILABLE : problemText(form.error)}
             retry={missing ? undefined : () => void form.refetch()}
           />
-        </>
-      ) : (
-        <Loading what="Loading form" />
-      )}
+        ) : (
+          <Loading what="Loading form" />
+        )}
+      </div>
     </main>
   );
 }

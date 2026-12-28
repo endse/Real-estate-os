@@ -1,4 +1,4 @@
-import type { Lead, LeadStatus, Requirements } from "./types";
+import type { Lead, LeadStatus, Property, Requirements } from "./types";
 
 const LAKH = 100_000;
 const CRORE = 10_000_000;
@@ -54,6 +54,52 @@ export function date(iso: string, zone: string): string {
 
 export function time(iso: string, zone: string): string {
   return formatter(zone, { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}
+
+/** "6 pm", or "6:30 pm" off the hour. */
+export function shortTime(iso: string, zone: string): string {
+  return time(iso, zone).replace(":00", "");
+}
+
+/** Minutes since midnight on the organisation's clock. */
+export function minuteOfDay(value: Date | string | number, zone: string): number {
+  const [hour, minute] = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+    .format(new Date(value))
+    .split(":")
+    .map(Number);
+  return hour * 60 + minute;
+}
+
+/** "Today, 9 am", "Yesterday, 6 pm", "26 Dec, 6 pm". `today` is a day from dayOf. */
+export function dueLabel(iso: string, zone: string, today: string): string {
+  const day = dayOf(iso, zone);
+  const when =
+    day === today
+      ? "Today"
+      : day === addDays(today, -1)
+        ? "Yesterday"
+        : formatter(zone, { day: "numeric", month: "short" }).format(new Date(iso));
+  return `${when}, ${shortTime(iso, zone)}`;
+}
+
+export function shortDay(day: string): string {
+  return formatter("UTC", { weekday: "short" }).format(new Date(`${day}T00:00:00Z`));
+}
+
+export function shortDate(day: string): string {
+  return formatter("UTC", { day: "numeric", month: "short" }).format(new Date(`${day}T00:00:00Z`));
+}
+
+/** A call's length in a few characters: "45 s", "3 min". */
+export function shortDuration(start: string, end: string | null): string {
+  if (!end) return "In progress";
+  const seconds = Math.max(0, Math.round((Date.parse(end) - Date.parse(start)) / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
 }
 
 /** The calendar day (YYYY-MM-DD) of an instant in the organisation's timezone. */
@@ -159,6 +205,27 @@ export function wants(lead: Lead): string {
   return [what, where, budget].filter(Boolean).join(" · ") || "Not known yet";
 }
 
+/** What they want built, from the known fields: "2 BHK in Noida, up to ₹90 lakh". */
+export function requirementLine(lead: Lead): string | null {
+  const type = lead.property_type ? words(lead.property_type).toLowerCase() : null;
+  const what = [lead.bhk ? `${lead.bhk} BHK` : null, type].filter(Boolean).join(" ");
+  const where = [lead.locality, lead.city].filter(Boolean).join(", ");
+  const { budget_min_inr: min, budget_max_inr: max } = lead;
+  // An amount stays on one line: "₹90 lakh" never breaks after the number.
+  const amount = (value: number) => money(value).replace(" ", "\u00a0");
+  const budget =
+    min && max
+      ? `${amount(min)} to ${amount(max)}`
+      : max
+        ? `up to ${amount(max)}`
+        : min
+          ? `from ${amount(min)}`
+          : "";
+  const home = what && where ? `${what} in ${where}` : what || (where && `Looking in ${where}`);
+  const line = [home || (budget && "Budget"), budget].filter(Boolean).join(home ? ", " : " ");
+  return line ? line.charAt(0).toUpperCase() + line.slice(1) : null;
+}
+
 export const FOLLOWUP_KINDS = {
   callback: "Call back",
   confirm_details: "Confirm details",
@@ -166,3 +233,15 @@ export const FOLLOWUP_KINDS = {
 } as const;
 
 
+
+/** "3 BHK · Apartment · 1150 sq ft · Ready to move". The reference is shown beside it. */
+export function facts(property: Property): string {
+  return [
+    property.bhk ? `${property.bhk} BHK` : null,
+    words(property.property_type),
+    property.carpet_area_sqft ? `${property.carpet_area_sqft} sq ft` : null,
+    property.possession,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}

@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db import Database
-from app.domain import auth, properties
+from app.domain import auth, demo_listings, properties
 from app.domain.common import Actor, DomainError, NotFound, record_audit
 from app.settings import get_settings
 from app.voice.call_store import dialled_line
@@ -32,6 +32,7 @@ SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
 LINE_PATTERN = re.compile(r"\+[1-9][0-9]{7,14}")
 
 SAMPLE_PROPERTIES = Path(__file__).parent / "tools" / "sample_properties.json"
+DEMO_FOLDER = Path(__file__).parent / "demo"
 DEMO_NAME = "Demo Realty"
 DEMO_SLUG = "demo-realty"
 DEMO_AGENT = "Nira"
@@ -219,6 +220,23 @@ async def seed_demo(db: Database, args: argparse.Namespace, stdin: TextIO) -> st
     )
 
 
+async def add_demo_properties(db: Database, args: argparse.Namespace, stdin: TextIO) -> str:
+    org_id = await _org_id(db, args.org)
+    if args.unpublish:
+        count = await demo_listings.unpublish_demo_properties(db, org_id, SYSTEM)
+        return f"Unpublished {count} demo listings in {args.org}."
+    result = await demo_listings.add_demo_properties(
+        db, org_id, SYSTEM, DEMO_FOLDER, data_dir=get_settings().data_dir
+    )
+    message = (
+        f"Demo listings in {args.org}: {result.created} created, {result.refreshed} refreshed."
+    )
+    if result.left_alone:
+        refs = ", ".join(result.left_alone)
+        message += f"\nLeft alone, because other listings use these references: {refs}"
+    return message
+
+
 async def record_approval(db: Database, args: argparse.Namespace, stdin: TextIO) -> str:
     """The only way an approval is made: the app's own role cannot insert one."""
     org_id = await _org_id(db, args.org)
@@ -303,6 +321,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = commands.add_parser("seed-demo", help="create the Demo Realty organisation")
     demo.set_defaults(handler=seed_demo)
+
+    listings = commands.add_parser(
+        "add-demo-properties", help="add or refresh the drawn demo listings"
+    )
+    listings.add_argument("--org", required=True, help="the organisation's slug")
+    listings.add_argument("--unpublish", action="store_true", help="hide every demo listing")
+    listings.set_defaults(handler=add_demo_properties)
 
     approval = commands.add_parser("record-approval", help="allow callbacks from a caller ID")
     approval.add_argument("--org", required=True, help="the organisation's slug")

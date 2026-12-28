@@ -2,14 +2,16 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex min-h-9 items-center justify-center gap-2 rounded-md border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60",
+  "inline-flex min-h-10 max-md:min-h-11 items-center justify-center gap-2 rounded-full border border-transparent px-4 py-1.5 text-[0.9375rem] font-semibold disabled:cursor-not-allowed disabled:opacity-60",
   {
     variants: {
       variant: {
-        primary: "border-accent bg-accent text-white hover:bg-accent-hover",
-        outline: "border-stone-400 bg-white text-stone-900 hover:bg-stone-100",
-        danger: "border-red-700 bg-white text-red-800 hover:bg-red-50",
-        link: "min-h-0 border-0 p-0 text-left text-accent underline underline-offset-2",
+        // The one main action of a view.
+        primary: "bg-coral text-ink enabled:hover:bg-coral-hover [a&]:hover:bg-coral-hover",
+        outline: "bg-coral-soft text-ink hover:bg-[#ffd6d0]",
+        selected: "bg-ink text-sheet",
+        danger: "border-danger bg-sheet text-danger hover:bg-red-50",
+        link: "min-h-0 max-md:min-h-0 rounded-none border-0 p-0 text-left font-medium text-accent underline underline-offset-2",
       },
     },
     defaultVariants: { variant: "outline" },

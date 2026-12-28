@@ -23,6 +23,8 @@ async def test_empty(side):
     assert body == {
         "today": zero,
         "last_7_days": zero,
+        "daily": [{"date": f"2027-02-{day}", **zero} for day in range(23, 29)]
+        + [{"date": "2027-03-01", **zero}],
         "open_followups": 0,
         "overdue_followups": 0,
         "leads_by_status": dict.fromkeys(
@@ -73,6 +75,14 @@ async def test_counts_by_the_organisations_day(db, side, owner):
     body = (await side.sales.get("/api/dashboard")).json()
     assert body["today"] == {"calls": 1, "new_leads": 2, "visits_booked": 1}
     assert body["last_7_days"] == {"calls": 3, "new_leads": 4, "visits_booked": 1}
+    empty = {"calls": 0, "new_leads": 0, "visits_booked": 0}
+    assert body["daily"] == [
+        {"date": "2027-02-23", "calls": 1, "new_leads": 1, "visits_booked": 0},
+        *({"date": f"2027-02-{day}", **empty} for day in range(24, 28)),
+        # One second before midnight in India belongs to the 28th.
+        {"date": "2027-02-28", "calls": 1, "new_leads": 1, "visits_booked": 0},
+        {"date": "2027-03-01", "calls": 1, "new_leads": 2, "visits_booked": 1},
+    ]
     assert (body["open_followups"], body["overdue_followups"]) == (2, 1)
     assert body["leads_by_status"]["new"] == 4
     assert body["leads_by_status"]["visit_scheduled"] == 1
@@ -94,5 +104,6 @@ async def test_dashboard_is_per_organisation_and_needs_a_login(db, make_side, ma
     a, b = await make_side(), await make_side()
     await make_call(db, a.org)
     body = (await b.admin.get("/api/dashboard")).json()
+    assert all(day["calls"] == day["new_leads"] == 0 for day in body["daily"])
     assert body["recent_calls"] == [] and body["leads_by_status"]["new"] == 0
     assert (await make_client().get("/api/dashboard")).status_code == 401

@@ -23,16 +23,25 @@ _COUNTS = text(
 
 
 async def counts(connection: AsyncConnection, org_id: UUID, now: datetime) -> dict[str, Any]:
-    """Days are the organisation's. The last 7 days are today and the six before it."""
+    """Days are the organisation's. `daily` is the last 7 days, today last."""
     now = require_aware(now)
     zone = await org_timezone(connection, org_id)
     today = now.astimezone(zone).date()
-    until = datetime.combine(today + timedelta(days=1), time.min, zone)
-    result: dict[str, Any] = {}
-    for name, days in (("today", 1), ("last_7_days", 7)):
-        since = datetime.combine(today - timedelta(days=days - 1), time.min, zone)
-        row = await connection.execute(_COUNTS, {"org": org_id, "since": since, "until": until})
-        result[name] = dict(row.one()._mapping)
+    daily: list[dict[str, Any]] = []
+    for back in range(6, -1, -1):
+        day = today - timedelta(days=back)
+        window = {
+            "since": datetime.combine(day, time.min, zone),
+            "until": datetime.combine(day + timedelta(days=1), time.min, zone),
+        }
+        row = await connection.execute(_COUNTS, {"org": org_id, **window})
+        daily.append({"date": day.isoformat(), **row.one()._mapping})
+    names = ("calls", "new_leads", "visits_booked")
+    result: dict[str, Any] = {
+        "today": {name: daily[-1][name] for name in names},
+        "last_7_days": {name: sum(day[name] for day in daily) for name in names},
+        "daily": daily,
+    }
 
     row = await connection.execute(
         text(

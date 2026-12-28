@@ -29,10 +29,10 @@ export function Dialog({
         event.preventDefault();
         onClose();
       }}
-      className="m-auto max-h-[90dvh] w-[min(34rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border border-stone-300 bg-white p-4 text-stone-900"
+      className="m-auto max-h-[90dvh] w-[min(34rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg bg-sheet p-[1.125rem] text-ink shadow-card md:p-[1.375rem]"
     >
       <div className="mb-3 flex items-start justify-between gap-3">
-        <h2 id={id} className="text-base font-semibold">
+        <h2 id={id} className="section-title">
           {title}
         </h2>
         <Button onClick={onClose}>Close</Button>

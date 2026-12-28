@@ -9,6 +9,7 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 ## Commands (run from `services/backend`)
 | Task | Command |
 |---|---|
+| Start everything (from the repo root) | `powershell -ExecutionPolicy Bypass -File scripts\start.ps1` (`-DryRun` only checks, `-Build` rebuilds the web app) |
 | Install | `uv sync` |
 | Database | `docker compose up -d --wait postgres` (from the repo root; port 5433) |
 | Migrate | `uv run alembic upgrade head` |
@@ -16,8 +17,9 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Lint | `uv run ruff check . && uv run ruff format --check .` |
 | Voice gateway | `uv run uvicorn app.gateway:app --port 8090` |
 | CRM API | `uv run uvicorn app.api.main:app --port 8100` |
-| Worker (summaries, callbacks) | `uv run python -m app.worker` |
+| Worker (summaries, lost calls, callbacks) | `uv run python -m app.worker` |
 | Allow callbacks | `uv run python -m app.cli record-approval --help` (see `docs/callbacks.md`) |
+| Demo listings | `uv run python -m app.cli add-demo-properties --org SLUG` (`--unpublish` hides them) |
 | Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
 
 ## Rules

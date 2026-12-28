@@ -25,7 +25,7 @@ for (const next of ["https://evil.example/x", "//evil.example/x", "/\\evil.examp
     await page.getByLabel("Email").fill("admin@example.test");
     await page.getByLabel("Password").fill("correct-password");
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Monday, 28 December" })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
   });
 }
@@ -34,7 +34,7 @@ test("a 401 in the middle of a session goes to login", async ({ page, mock }) =>
   await page.goto("/leads");
   await expect(page.getByRole("link", { name: "Anita Verma" })).toBeVisible();
   mock.signedIn = false;
-  await page.getByLabel("Status").selectOption("new");
+  await page.getByRole("group", { name: "Stage" }).getByRole("button", { name: "New" }).click();
   await expect(page).toHaveURL("/login?next=%2Fleads");
 });
 
@@ -47,9 +47,11 @@ test("security headers are set", async ({ request }) => {
 
 test("dashboard numbers, dates in the organisation's timezone, and completing", async ({ page, mock }) => {
   await page.goto("/");
-  await expect(page.getByRole("row", { name: "Calls 4 31" })).toBeVisible();
+  const figures = page.getByRole("region", { name: "This week" });
+  await expect(figures.getByRole("button", { name: /^Calls/ })).toHaveText(/^Calls\s*31\s*4 today$/);
   await expect(page.getByText(/Tue,? 29 Dec, 11:00/).first()).toBeVisible();
-  await page.getByRole("button", { name: /Complete ?: Call back Anita Verma/ }).click();
+  const list = page.getByRole("region", { name: "Follow-ups to do" });
+  await list.getByRole("button", { name: /Complete ?: Call back Anita Verma/ }).click();
   await expect(page.getByRole("button", { name: /Complete ?: Call back Anita Verma/ })).toHaveCount(0);
   expect(mock.requests("POST", /\/followups\/.+\/complete/)).toHaveLength(1);
 });
@@ -104,7 +106,8 @@ test("editing a lead sends only what changed", async ({ page, mock }) => {
   await expect(page.getByText("write 85 lakh or 1.2 crore")).toBeVisible();
   await page.getByLabel("Budget up to").fill("1.4 crore");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText("₹1.4 crore")).toBeVisible();
+  const wants = page.getByRole("region", { name: "What they want" });
+  await expect(wants.getByText("₹1.4 crore", { exact: true })).toBeVisible();
   expect(JSON.parse(mock.requests("PATCH", /^\/leads\//)[0].body!)).toEqual({
     requirements: { budget_max_inr: 14_000_000 },
   });
@@ -169,7 +172,7 @@ test("visits: the days are asked for in the organisation's timezone; outcome and
   await page.getByRole("button", { name: /Cancel visit ?: V-4811/ }).click();
   await page.getByRole("button", { name: "Yes, cancel the visit" }).click();
   await expect.poll(() => mock.requests("POST", /cancel/).length).toBe(1);
-  await page.getByRole("button", { name: "Next 7 days" }).click();
+  await page.getByRole("button", { name: "Later 7 days" }).click();
   await expect(page.getByText("No visits in these 7 days.")).toBeVisible();
 });
 
@@ -231,6 +234,7 @@ test("API text is shown as text, never as HTML", async ({ page, mock }) => {
 test("CSV import: errors from the dry run, then a clean check and the import", async ({ page, mock }) => {
   mock.importErrors = true;
   await page.goto("/properties");
+  await page.getByRole("button", { name: "Import CSV" }).click();
   const file = { name: "list.csv", mimeType: "text/csv", buffer: Buffer.from("external_ref,name\n") };
   await page.getByLabel("CSV file").setInputFiles(file);
   await page.getByRole("button", { name: "Check file" }).click();
@@ -247,10 +251,14 @@ test("CSV import: errors from the dry run, then a clean check and the import", a
   expect(mock.requests("POST", /import/).at(-1)!.search.get("dry_run")).toBe("false");
 });
 
-test("admin property actions", async ({ page, mock }) => {
+test("admin property actions, on the property page only", async ({ page, mock }) => {
   await page.goto("/properties");
+  await expect(page.getByRole("heading", { name: "Palm Heights" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Publish|Verify price|Mark / })).toHaveCount(0);
+  await page.goto(`/properties/${id(4, 3)}`);
   await page.getByRole("button", { name: /^Publish ?: Aravalli Greens Floors/ }).click();
   await expect.poll(() => mock.requests("PATCH", /properties/).length).toBe(1);
+  await page.goto(`/properties/${id(4, 2)}`);
   await page.getByRole("button", { name: /Verify price ?: Palm Heights/ }).click();
   await page.getByRole("button", { name: "Yes, I have checked it" }).click();
   await expect.poll(() => mock.requests("POST", /verify-price/).length).toBe(1);
@@ -261,6 +269,7 @@ test("sales users see no admin controls", async ({ page, mock }) => {
   await page.goto("/properties");
   await expect(page.getByRole("heading", { name: "Palm Heights" })).toBeVisible();
   await expect(page.getByText("Import from CSV")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import CSV" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Publish|Verify price|Mark / })).toHaveCount(0);
 
   await page.goto(`/leads/${id(2, 3)}`);

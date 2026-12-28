@@ -23,7 +23,7 @@ from sqlalchemy import text
 from starlette.requests import HTTPConnection, Request
 
 from app.db import Database
-from app.domain import callbacks
+from app.domain import browser_calls, callbacks
 from app.settings import Settings, get_settings
 from app.tools.call_tools import CallTools
 from app.tools.registry import ToolRegistry
@@ -38,15 +38,15 @@ SETUP_TIMEOUT_S = 5.0
 DEV_PAGE = Path(__file__).parent / "static" / "dev_talk.html"
 DEV_BASE_URL = "http://localhost:8090"
 
-_CALLBACK_TOKEN = re.compile(r"""(?i)\b(cb=)[^&\s"']+""")
+_URL_TOKEN = re.compile(r"""(?i)\b((?:cb|bc)=)[^&\s"']+""")
 
 
 class _HideTokens(logging.Filter):
-    """The web server logs each websocket's path, and ours can carry a callback token."""
+    """The web server logs each websocket's path, and ours can carry a call token."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         def clean(value: object) -> object:
-            return _CALLBACK_TOKEN.sub(r"\1***", value) if isinstance(value, str) else value
+            return _URL_TOKEN.sub(r"\1***", value) if isinstance(value, str) else value
 
         record.msg = clean(record.msg)
         if isinstance(record.args, tuple):
@@ -123,7 +123,9 @@ def create_app(
     for name in ("uvicorn.error", "uvicorn.access"):
         logging.getLogger(name).addFilter(_HIDE_TOKENS)  # added once, however often called
 
-    async def handle_call(websocket: WebSocket, dev: bool = False, answer: bool = False) -> None:
+    async def handle_call(
+        websocket: WebSocket, dev: bool = False, answer: bool = False, browser: bool = False
+    ) -> None:
         await websocket.accept()
         try:
             start = await asyncio.wait_for(_wait_for_start(websocket), start_timeout_s)
@@ -138,6 +140,8 @@ def create_app(
         except Exception as exc:
             logger.error("could not create voice provider (%s)", type(exc).__name__)
             return await _close(websocket, 1011, "voice provider unavailable; check settings")
+        if browser:
+            return await handle_browser_call(websocket, start, provider)
         # Anything that looks like a callback is one or nothing: never an inbound call.
         outbound = answer or "cb" in start.custom_parameters or "cb" in websocket.query_params
         if database is None:
@@ -192,6 +196,49 @@ def create_app(
         except Exception as exc:
             logger.error("could not set up the call (%s)", type(exc).__name__)
             return await _close(websocket, 1011, "call setup failed")
+        await run_session(websocket, start, provider, database, opened, settings)
+
+    async def handle_browser_call(
+        websocket: WebSocket, start: exotel.Start, provider: base.VoiceProvider
+    ) -> None:
+        """The route exists only with a database."""
+        if "cb" in start.custom_parameters or "cb" in websocket.query_params:
+            return await _close(websocket, 1008, "call refused")
+        try:
+            opened = await asyncio.wait_for(
+                call_store.open_browser_call(
+                    database,
+                    token=start.custom_parameters.get("bc"),
+                    voice_provider=provider.name,
+                    voice_model=provider.model,
+                    now=now(),
+                ),
+                SETUP_TIMEOUT_S,
+            )
+        except call_store.BrowserCallRefused:
+            logger.warning("refused a browser call")
+            return await _close(websocket, 1008, "call refused")
+        except Exception as exc:
+            logger.error("could not set up the call (%s)", type(exc).__name__)
+            return await _close(websocket, 1011, "call setup failed")
+        # What the browser says about numbers and call ids counts for nothing.
+        start = replace(start, from_number=None, to_number=None, call_sid=f"browser-{uuid.uuid4()}")
+        try:
+            await websocket.send_json({"event": "call", "call_id": str(opened.call_id)})
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # already gone: the session sees that and closes the record
+        limit = min(settings.max_call_seconds, browser_calls.MAX_CALL_SECONDS)
+        limited = settings.model_copy(update={"max_call_seconds": limit})
+        await run_session(websocket, start, provider, database, opened, limited)
+
+    async def run_session(
+        websocket: WebSocket,
+        start: exotel.Start,
+        provider: base.VoiceProvider,
+        database: Database,
+        opened: call_store.OpenedCall,
+        call_settings: Settings,
+    ) -> None:
         call_tools = CallTools(
             database, opened.org_id, opened.call_id, opened.lead_id, opened.caller_lead_id
         )
@@ -200,7 +247,7 @@ def create_app(
             start,
             provider,
             call_tools,
-            settings,
+            call_settings,
             clock=clock,
             context=opened.context,
             save=partial(call_store.save_call, database, opened),
@@ -217,6 +264,14 @@ def create_app(
         if not _authorised(websocket.headers.get("authorization", ""), settings):
             return await websocket.close(code=1008)  # before accept: the handshake is refused
         await handle_call(websocket)
+
+    if settings.browser_call_url and database is not None:
+
+        @app.websocket("/ws/browser")
+        async def browser_ws(websocket: WebSocket) -> None:
+            if websocket.headers.get("origin", "").lower() not in settings.allowed_origins:
+                return await websocket.close(code=1008)  # before accept
+            await handle_call(websocket, browser=True)
 
     if settings.dev_client:
         token = secrets.token_urlsafe(24)

@@ -238,8 +238,17 @@ async def test_search_and_details_show_only_published_listings_of_this_org(
 
 async def test_visit_slots(db, org):
     tools = await make_call(db, org)
-    today = await tools.execute("find_visit_slots", {"property_id": "GA-1"})
-    assert len(today["slots"]) == 6
+    soon = await tools.execute("find_visit_slots", {"property_id": "GA-1"})
+    assert {slot["starts_at"][:10] for slot in soon["slots"]} == {
+        "2030-01-07",
+        "2030-01-08",
+        "2030-01-09",
+    }
+    assert "do not say it is unavailable" in soon["note"]
+    today = await tools.execute("find_visit_slots", {"property_id": "GA-1", "day": "2030-01-07"})
+    hours = [slot["starts_at"][11:13] for slot in today["slots"]]
+    assert hours == ["10", "11", "12", "13", "14", "15", "16", "17"]  # all of them, not a sample
+    assert "Other days were not checked" in today["note"]
     assert today["slots"][0] == {
         "starts_at": "2030-01-07T10:00:00+05:30",
         "spoken": "Monday 7 January, 10 AM",
@@ -434,3 +443,43 @@ async def test_a_cancelled_tool_leaves_nothing_behind(db, org, owner, monkeypatc
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not await rows(owner, "SELECT 1 FROM visits WHERE org_id = :o", o=org.id)
+
+
+async def finish(db, org, tools) -> None:
+    for _ in range(2):  # a repeat must not add a second one
+        async with db.tenant(org.id) as connection:
+            await calls.finish_call(
+                connection, org.id, tools._call, "completed", "caller_hangup", NOW, None, None, []
+            )
+
+
+async def test_a_visit_asked_for_but_not_booked_becomes_a_follow_up(db, org, owner):
+    tools = await make_call(db, org, number())
+    await tools.execute("find_visit_slots", {"property_id": "GA-1"})
+    await finish(db, org, tools)
+    [made] = await followups_of(owner, org)
+    assert (made.kind, made.status) == ("callback", "open")
+    assert "Asked to visit Green Acres" in made.reason
+    assert made.due_at > NOW
+
+
+async def test_no_extra_follow_up_when_nothing_is_left_to_do(db, org, owner):
+    booked = await make_call(db, org, number())
+    assert (await agree_and_book(booked))["booked"]
+    stopped = await make_call(db, org, number())
+    await stopped.execute("find_visit_slots", {"property_id": "GA-1"})
+    await stopped.execute("stop_contact", {})
+    only_searched = await make_call(db, org, number())
+    await only_searched.execute("search_properties", {})
+    unknown = await make_call(db, org)
+    await unknown.execute("find_visit_slots", {"property_id": "GA-1"})
+    for tools in (booked, stopped, only_searched, unknown):
+        await finish(db, org, tools)
+    assert await followups_of(owner, org) == []
+
+    asked = await make_call(db, org, number())
+    await asked.execute("find_visit_slots", {"property_id": "GA-1"})
+    await asked.execute("create_follow_up", {"kind": "callback", "reason": "Call at six"})
+    await finish(db, org, asked)
+    [made] = await followups_of(owner, org)
+    assert made.reason == "Call at six"

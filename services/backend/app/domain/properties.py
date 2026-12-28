@@ -4,8 +4,8 @@ import base64
 import csv
 import io
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -14,7 +14,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.domain import property_images
 from app.domain.common import Actor, DomainError, NotFound, record_audit
+from app.domain.property_images import PropertyImage
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
@@ -98,6 +100,9 @@ class Property:
     available: bool
     created_at: datetime
     updated_at: datetime
+    is_demo: bool
+    images: list[PropertyImage] = field(default_factory=list)
+    """Loaded for screens only, by with_images(). The voice tools never ask for them."""
 
 
 @dataclass(frozen=True)
@@ -109,7 +114,7 @@ class PropertyPage:
 PROPERTY_COLUMNS = (
     "id, external_ref, name, city, locality, property_type, bhk, carpet_area_sqft, price_inr,"
     " price_verified_at, possession, amenities, purposes, published, available, created_at,"
-    " updated_at"
+    " updated_at, is_demo"
 )
 
 
@@ -127,6 +132,11 @@ def parse_price(value: str) -> int:
         price = int(raw.replace(",", ""))
     else:
         raise ValueError(f"Price not understood. {help_text}")
+    return _price_in_range(price)
+
+
+def _price_in_range(price: int) -> int:
+    help_text = 'Use rupees such as 8500000, or "85 lakh", or "1.2 crore".'
     if price < MIN_PRICE:
         raise ValueError(f"Price is below 1 lakh, so its unit is unclear. {help_text}")
     if price > MAX_PRICE:
@@ -173,14 +183,22 @@ def _whole_number(low: int, high: int):
 
 
 def _list(value: str) -> tuple[str, ...]:
-    items = tuple(dict.fromkeys(_text_value(item) for item in value.split("|") if item.strip()))
+    return _items(value.split("|"))
+
+
+def _items(values: Sequence[str]) -> tuple[str, ...]:
+    items = tuple(dict.fromkeys(_text_value(item) for item in values if item.strip()))
     if len(items) > 30 or any(len(item) > 60 for item in items):
         raise ValueError("At most 30 items of 60 characters each.")
     return items
 
 
 def _purposes(value: str) -> tuple[str, ...] | None:
-    items = tuple(dict.fromkeys(re.sub(r"[ \-]+", "_", item.lower()) for item in _list(value)))
+    return _purpose_items(_list(value))
+
+
+def _purpose_items(values: Sequence[str]) -> tuple[str, ...] | None:
+    items = tuple(dict.fromkeys(re.sub(r"[ \-]+", "_", item.lower()) for item in _items(values)))
     if any(item not in _PURPOSES for item in items):
         raise ValueError(f"Use {' or '.join(_PURPOSES)}, separated by |.")
     return items or None
@@ -390,6 +408,150 @@ async def import_properties(
     return ImportResult(created, updated)
 
 
+_DETAIL_TEXT = ("external_ref", "name", "city", "locality")
+_REQUIRED_DETAILS = (*_DETAIL_TEXT, "property_type", "price_inr")
+_DETAILS = (*_REQUIRED_DETAILS, "bhk", "carpet_area_sqft", "possession", "amenities", "purposes")
+
+
+def _detail(name: str, value: object) -> object:
+    """One field given as a value, not as CSV text, checked by the CSV import's rules."""
+    if name in ("amenities", "purposes"):
+        value = [] if value is None else value
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError("Give a list of words.")
+        if any("\x00" in item for item in value):
+            raise ValueError("Not plain text.")
+        if name == "amenities":
+            return _items(value)
+        return _purpose_items(value) or _PURPOSES
+    if name in ("bhk", "carpet_area_sqft"):
+        high = 10 if name == "bhk" else 10_000_000
+        if value is not None and type(value) is not int:
+            raise ValueError(f"Must be a whole number from 1 to {high}.")
+        return None if value is None else _whole_number(1, high)(str(value))
+    if name == "price_inr":
+        if type(value) is not int:
+            raise ValueError("Give the price in whole rupees.")
+        return _price_in_range(value)
+    if name == "possession" and value is None:
+        return None
+    if value is None:
+        raise ValueError("This value is required.")
+    if not isinstance(value, str) or "\x00" in value:
+        raise ValueError("Not plain text.")
+    if name == "property_type":
+        return _property_type(value.strip())
+    if name == "possession":
+        return _possession(value.strip())
+    return _required_text(name)(value)
+
+
+def check_details(values: Mapping[str, object], *, require: bool) -> dict:
+    """The fields of one listing, cleaned. With `require` it is a new listing, so all the
+    required ones must be there and the others get their defaults."""
+    if unknown := [name for name in values if name not in _DETAILS]:
+        raise DomainError("invalid", f"Unknown field: {str(unknown[0])[:40]}.")
+    if require:
+        defaults = {"bhk": None, "carpet_area_sqft": None, "possession": None}
+        values = {**defaults, "amenities": None, "purposes": None, **values}
+        if missing := [name for name in _REQUIRED_DETAILS if name not in values]:
+            raise DomainError("invalid", f"Missing: {', '.join(missing)}.")
+    cleaned = {}
+    for name, value in values.items():
+        try:
+            cleaned[name] = _detail(name, value)
+        except ValueError as exc:
+            raise DomainError("invalid", f"{name}: {exc}") from None
+    return cleaned
+
+
+async def create_property(
+    connection: AsyncConnection, org_id: UUID, actor: Actor, values: Mapping[str, object]
+) -> Property:
+    """Starts unpublished, available and with an unverified price."""
+    details = check_details(values, require=True)
+    property_id = await connection.scalar(
+        text(
+            "INSERT INTO properties (org_id, external_ref, name, city, locality, property_type,"
+            " bhk, carpet_area_sqft, price_inr, possession, amenities, purposes) VALUES (:org,"
+            " :external_ref, :name, :city, :locality, :property_type, :bhk, :carpet_area_sqft,"
+            " :price_inr, :possession, CAST(:amenities AS text[]), CAST(:purposes AS text[]))"
+            " ON CONFLICT (org_id, external_ref) DO NOTHING RETURNING id"
+        ),
+        {
+            **details,
+            "org": org_id,
+            "amenities": list(details["amenities"]),
+            "purposes": list(details["purposes"]),
+        },
+    )
+    if property_id is None:
+        raise DomainError("conflict", "A property with this reference already exists.")
+    await record_audit(connection, org_id, actor, "property.created", "property", property_id)
+    return await get_property(connection, org_id, property_id)
+
+
+async def update_details(
+    connection: AsyncConnection,
+    org_id: UUID,
+    actor: Actor,
+    property_id: UUID,
+    changes: Mapping[str, object],
+) -> Property:
+    """Changes only the fields given. A different price is no longer a verified one."""
+    if "external_ref" in changes:
+        raise DomainError("invalid", "The reference cannot be changed.")
+    cleaned = check_details(changes, require=False)
+    current = (
+        await connection.execute(
+            text(
+                f"SELECT {PROPERTY_COLUMNS} FROM properties WHERE org_id = :org AND id = :id"
+                " FOR NO KEY UPDATE"
+            ),
+            {"org": org_id, "id": property_id},
+        )
+    ).one_or_none()
+    if current is None:
+        raise NotFound("Property")
+    if cleaned:
+        merged = {**current._mapping, **cleaned}
+        await connection.execute(
+            text(
+                "UPDATE properties SET name = :name, city = :city, locality = :locality,"
+                " property_type = :property_type, bhk = :bhk,"
+                " carpet_area_sqft = :carpet_area_sqft, price_inr = :price_inr,"
+                " price_verified_at = CASE WHEN price_inr = :price_inr THEN price_verified_at END,"
+                " possession = :possession, amenities = CAST(:amenities AS text[]),"
+                " purposes = CAST(:purposes AS text[]), updated_at = now()"
+                " WHERE org_id = :org AND id = :id"
+            ),
+            {
+                **{name: merged[name] for name in _DETAILS if name != "external_ref"},
+                "amenities": list(merged["amenities"]),
+                "purposes": list(merged["purposes"]),
+                "org": org_id,
+                "id": property_id,
+            },
+        )
+        await record_audit(
+            connection,
+            org_id,
+            actor,
+            "property.updated",
+            "property",
+            property_id,
+            {"fields": sorted(cleaned)},
+        )
+    return await get_property(connection, org_id, property_id)
+
+
+async def with_images(
+    connection: AsyncConnection, org_id: UUID, items: Sequence[Property]
+) -> list[Property]:
+    found = await property_images.for_properties(connection, org_id, [item.id for item in items])
+    return [replace(item, images=found[item.id]) for item in items]
+
+
 async def get_property(connection: AsyncConnection, org_id: UUID, property_id: UUID) -> Property:
     row = (
         await connection.execute(
@@ -399,7 +561,7 @@ async def get_property(connection: AsyncConnection, org_id: UUID, property_id: U
     ).one_or_none()
     if row is None:
         raise NotFound("Property")
-    return Property(**row._mapping)
+    return (await with_images(connection, org_id, [Property(**row._mapping)]))[0]
 
 
 async def get_listing(
@@ -474,7 +636,7 @@ async def list_properties(
     if len(items) > limit:
         items = items[:limit]
         next_cursor = base64.urlsafe_b64encode(items[-1].external_ref.encode()).decode()
-    return PropertyPage(items, next_cursor)
+    return PropertyPage(await with_images(connection, org_id, items), next_cursor)
 
 
 async def _update(

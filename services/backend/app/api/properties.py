@@ -1,26 +1,21 @@
 """Listing routes. Everything that changes a listing is for admins."""
 
 import asyncio
-from collections.abc import AsyncIterator
 from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import StrictBool, model_validator
-from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
+from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from app.api.deps import Admin, Db, SignedIn
 from app.api.leads import Body, Now, PageSize, actor, in_org_time
+from app.api.uploads import read_upload
 from app.domain import properties, visits
 from app.domain.common import DomainError
 
 router = APIRouter(prefix="/api/properties")
-
-# Room for the multipart headers and boundaries around a file of the largest size.
-_MAX_UPLOAD = properties.MAX_BYTES + 16 * 1024
 
 
 class PropertyPatch(Body):
@@ -62,34 +57,46 @@ async def get_property(property_id: UUID, user: SignedIn, db: Db) -> dict:
         return await in_org_time(connection, user.org_id, item)
 
 
-async def _read_upload(request: Request) -> bytes:
-    """The "file" part of a multipart body. Stops receiving once the body is too large."""
-    missing = DomainError("invalid", 'Send the CSV as a multipart upload in the field "file".')
-    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
-        raise missing
+class _Details(Body):
+    """The limits are those of the CSV import, applied by the domain."""
 
-    async def capped() -> AsyncIterator[bytes]:
-        received = 0
-        async for chunk in request.stream():
-            received += len(chunk)
-            if received > _MAX_UPLOAD:
-                raise DomainError("too_large", "The file is larger than 2 MB.")
-            yield chunk
+    name: str | None = None
+    city: str | None = None
+    locality: str | None = None
+    property_type: str | None = None
+    price_inr: StrictInt | None = None
+    bhk: StrictInt | None = None
+    carpet_area_sqft: StrictInt | None = None
+    possession: str | None = None
+    amenities: list[str] | None = Field(None, max_length=200)
+    purposes: list[str] | None = Field(None, max_length=200)
 
-    try:
-        form = await MultiPartParser(request.headers, capped(), max_files=1, max_fields=0).parse()
-    except (MultiPartException, ValueError):
-        raise missing from None
-    try:
-        upload = form.get("file")
-        if not isinstance(upload, UploadFile):
-            raise missing
-        data = await upload.read(properties.MAX_BYTES + 1)
-    finally:
-        await form.close()
-    if len(data) > properties.MAX_BYTES:
-        raise DomainError("too_large", "The file is larger than 2 MB.")
-    return data
+
+class NewProperty(_Details):
+    external_ref: str
+    name: str
+    city: str
+    locality: str
+    property_type: str
+    price_inr: StrictInt
+
+
+@router.post("", status_code=201)
+async def create_property(body: NewProperty, admin: Admin, db: Db) -> dict:
+    async with db.tenant(admin.org_id) as connection:
+        item = await properties.create_property(
+            connection, admin.org_id, actor(admin), body.model_dump(exclude_unset=True)
+        )
+        return await in_org_time(connection, admin.org_id, item)
+
+
+@router.patch("/{property_id}/details")
+async def update_details(property_id: UUID, body: _Details, admin: Admin, db: Db) -> dict:
+    async with db.tenant(admin.org_id) as connection:
+        item = await properties.update_details(
+            connection, admin.org_id, actor(admin), property_id, body.model_dump(exclude_unset=True)
+        )
+        return await in_org_time(connection, admin.org_id, item)
 
 
 @router.post("/import", response_model=None)
@@ -101,7 +108,12 @@ async def import_properties(
     publish: bool = False,
     dry_run: bool = False,
 ) -> dict | JSONResponse:
-    data = await _read_upload(request)
+    data, _ = await read_upload(
+        request,
+        max_bytes=properties.MAX_BYTES,
+        too_large=DomainError("too_large", "The file is larger than 2 MB."),
+        missing=DomainError("invalid", 'Send the CSV as a multipart upload in the field "file".'),
+    )
     async with db.tenant(admin.org_id) as connection:
         zone = await visits.org_timezone(connection, admin.org_id)
         parsed = await asyncio.to_thread(

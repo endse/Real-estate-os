@@ -8,6 +8,8 @@ import { addDays, dateTime, dayLabel, dayOf, time, words } from "@/lib/format";
 import { useOpenProperties } from "@/lib/queries";
 import { useMe } from "@/lib/session";
 import type { Slot, Visit } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Initials } from "./initials";
 import { Badge, type Tone } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Confirm, Dialog } from "./ui/dialog";
@@ -133,7 +135,7 @@ export function BookingDialog({
           )}
         </Field>
         <fieldset>
-          <legend className="text-xs font-semibold text-stone-700">Open times</legend>
+          <legend className="text-[0.8125rem] font-semibold text-stone-700">Open times</legend>
           {slots.isLoading && <Loading what="Finding open times" />}
           <ErrorNote error={slots.error} retry={() => void slots.refetch()} />
           {slots.data && days.size === 0 && <Empty>No open times. Try another date.</Empty>}
@@ -144,7 +146,7 @@ export function BookingDialog({
                 {list.map((item) => (
                   <Button
                     key={item.starts_at}
-                    variant={slot === item.starts_at ? "primary" : "outline"}
+                    variant={slot === item.starts_at ? "selected" : "outline"}
                     aria-pressed={slot === item.starts_at}
                     aria-label={dateTime(item.starts_at, zone)}
                     onClick={() => {
@@ -175,7 +177,16 @@ const TONES: Record<Visit["status"], Tone> = {
   cancelled: "neutral",
 };
 
-function VisitRow({ visit, customer }: { visit: Visit; customer?: string }) {
+function VisitRow({
+  visit,
+  customer,
+  byTime = false,
+}: {
+  visit: Visit;
+  customer?: string;
+  /** Under a heading that already says the day: the time leads, with the initials. */
+  byTime?: boolean;
+}) {
   const { zone } = useMe();
   const client = useQueryClient();
   const [dialog, setDialog] = useState<"move" | "cancel" | null>(null);
@@ -194,14 +205,34 @@ function VisitRow({ visit, customer }: { visit: Visit; customer?: string }) {
   const label = <span className="sr-only">: {visit.reference}</span>;
 
   return (
-    <li className="flex flex-wrap items-start justify-between gap-2 py-2.5">
-      <div className="min-w-0 flex-1 basis-56">
+    <li
+      className={cn(
+        "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-md p-3.5",
+        byTime ? "items-center bg-sheet p-4 shadow-card" : "bg-blush",
+      )}
+    >
+      {byTime && (
+        <p className="w-full tabular-nums sm:w-28">
+          <span className="font-display text-xl font-bold">{time(visit.starts_at, zone)}</span>
+          <span className="text-[0.8125rem] text-sub max-sm:ml-2 sm:block">
+            to {time(visit.ends_at, zone)}
+          </span>
+        </p>
+      )}
+      {byTime && <Initials name={customer} leadId={visit.lead_id} size={44} />}
+      <div className={cn("min-w-0 flex-1", byTime ? "basis-40" : "basis-56")}>
         <p className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{dateTime(visit.starts_at, zone)}</span>
+          {byTime ? (
+            <Link href={`/leads/${visit.lead_id}`} className="link font-bold [overflow-wrap:anywhere]">
+              {customer ?? "Customer"}
+            </Link>
+          ) : (
+            <span className="font-semibold">{dateTime(visit.starts_at, zone)}</span>
+          )}
           <Badge tone={TONES[visit.status]}>{words(visit.status)}</Badge>
         </p>
-        <p className="break-words">
-          {customer !== undefined && (
+        <p className="[overflow-wrap:anywhere]">
+          {!byTime && customer !== undefined && (
             <>
               <Link href={`/leads/${visit.lead_id}`} className="link">
                 {customer}
@@ -211,7 +242,7 @@ function VisitRow({ visit, customer }: { visit: Visit; customer?: string }) {
           )}
           {visit.property_name}
         </p>
-        <p className="text-xs text-stone-600">
+        <p className="text-[0.8125rem] text-stone-600">
           With {visit.assigned_user_name} · {visit.reference}
         </p>
         {!dialog && <ErrorNote error={change.error} />}
@@ -272,18 +303,27 @@ function VisitRow({ visit, customer }: { visit: Visit; customer?: string }) {
 export function VisitList({
   visits,
   names,
+  byTime = false,
 }: {
   visits: Visit[];
   /** Pass to show whose visit it is. */
   names?: Map<string, string>;
+  byTime?: boolean;
 }) {
   return (
-    <ul className="divide-y divide-stone-200">
+    <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
       {visits.map((visit) => (
         <VisitRow
           key={visit.id}
           visit={visit}
-          customer={names ? (names.get(visit.lead_id) ?? "Customer") : undefined}
+          byTime={byTime}
+          customer={
+            byTime
+              ? names?.get(visit.lead_id)
+              : names
+                ? (names.get(visit.lead_id) ?? "Customer")
+                : undefined
+          }
         />
       ))}
     </ul>

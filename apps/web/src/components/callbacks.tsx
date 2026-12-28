@@ -64,7 +64,7 @@ function Item({ item, onCancel }: { item: Callback; onCancel: () => void }) {
   const [label, tone] = STATUS[item.status] ?? ["Status not known", "neutral"];
   const reason = reasonText(item);
   return (
-    <li className="py-2.5 first:pt-0 last:pb-0">
+    <li className="rounded-md bg-blush p-3.5">
       <p className="flex flex-wrap items-center gap-2">
         <Badge tone={tone}>{label}</Badge>
         <span className="text-xs text-stone-600">Enquired {dateTime(item.enquired_at, zone)}</span>
@@ -139,7 +139,7 @@ export function CallbackCard({ leadId }: { leadId: string }) {
           {notice}
         </p>
       )}
-      <ul className="divide-y divide-stone-200">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
         {items.map((item) => (
           <Item
             key={item.id}

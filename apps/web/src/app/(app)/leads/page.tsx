@@ -4,17 +4,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useDeferredValue, useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { InterestBadge } from "@/components/calls";
+import { hasLongWord, Initials } from "@/components/initials";
+import { OUTSIDE, StageBadge, StageDot, STAGES } from "@/components/stages";
 import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/ui/card";
+import { PageHeader, TOOLBAR } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
-import { Empty, ErrorNote, Loading } from "@/components/ui/states";
+import { Empty, ErrorNote, Loading, LoadMore } from "@/components/ui/states";
 import { api, query } from "@/lib/api";
-import { date, statusLabel, wants } from "@/lib/format";
-import { useAssigneeName, usePaged, useUsers } from "@/lib/queries";
+import { dayOf, dueLabel, requirementLine, statusLabel } from "@/lib/format";
+import { useAssigneeName, useNow, usePaged, useUsers } from "@/lib/queries";
 import { useMe } from "@/lib/session";
-import { type Lead, LEAD_STATUSES, type LeadStatus, type Page } from "@/lib/types";
+import { type CallItem, type Lead, LEAD_STATUSES, type LeadStatus, type Page } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 // The API searches phone numbers only through the address of the request, which servers log.
 // So a number is matched here instead, over at most this many of the newest leads.
@@ -91,6 +94,99 @@ function AddLead({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The lead list has no interest or call times of its own, so both come from the newest calls. */
+function useLatestCalls() {
+  const calls = useQuery({
+    queryKey: ["calls", "latest"],
+    queryFn: () => api<Page<CallItem>>("/calls?limit=100"),
+  });
+  const interest = new Map<string, CallItem>();
+  const at = new Map<string, string>();
+  // Newest first, so the first one seen for a lead is the latest.
+  for (const call of calls.data?.items ?? []) {
+    if (!call.lead_id) continue;
+    if (!at.has(call.lead_id)) at.set(call.lead_id, call.started_at);
+    const summary = call.summary;
+    if (!interest.has(call.lead_id) && summary?.status === "done" && summary.interest) {
+      if (summary.interest !== "unknown") interest.set(call.lead_id, call);
+    }
+  }
+  return { interest, at };
+}
+
+function StageFilter({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const chip = (status: LeadStatus | "", label: string) => (
+    <Button
+      key={status}
+      variant={value === status ? "selected" : "outline"}
+      aria-pressed={value === status}
+      className={cn("gap-1.5 px-3 max-sm:px-2.5 max-sm:text-[0.8125rem]", value !== status && "bg-blush")}
+      onClick={() => onChange(status)}
+    >
+      {status && <StageDot status={status} />}
+      {label}
+    </Button>
+  );
+  return (
+    <div role="group" aria-label="Stage" data-scrolls className="-mx-1 flex items-center gap-1 overflow-x-auto px-1 py-1 [scrollbar-width:none] sm:flex-wrap sm:gap-1.5 [&>*]:shrink-0">
+      {chip("", "All stages")}
+      {STAGES.map((status) => chip(status, statusLabel(status)))}
+      <span aria-hidden="true" className="mx-1 h-6 w-px bg-stone-300 max-lg:hidden" />
+      {OUTSIDE.map((status) => chip(status, statusLabel(status)))}
+    </div>
+  );
+}
+
+function LeadCard({
+  lead,
+  interest,
+  active,
+  owner,
+}: {
+  lead: Lead;
+  interest: CallItem | undefined;
+  active: string;
+  owner: string;
+}) {
+  const name = lead.name ?? "Name not known";
+  const line = requirementLine(lead);
+  return (
+    <li className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)] content-start items-center gap-x-3 gap-y-2.5 rounded-md bg-sheet p-4 shadow-card hover:bg-blush lg:grid-cols-[auto_minmax(0,13rem)_minmax(0,1fr)_13rem_13rem] lg:gap-x-5">
+      <Initials name={lead.name} leadId={lead.id} size={44} />
+      <div className="min-w-0 leading-tight">
+        <Link
+          href={`/leads/${lead.id}`}
+          className={cn(
+            "stretch font-bold [overflow-wrap:anywhere]",
+            hasLongWord(name, 14) && "text-[0.8125rem]",
+          )}
+        >
+          {name}
+        </Link>
+        <p className="mt-0.5 text-[0.8125rem] tabular-nums text-sub">{lead.phone_e164}</p>
+      </div>
+      <p
+        className={cn(
+          "min-w-0 [overflow-wrap:anywhere] max-lg:col-span-2",
+          line ? "font-medium" : "text-sub",
+        )}
+      >
+        {line ?? "Requirement not known yet"}
+      </p>
+      <p className="flex flex-wrap gap-1.5 max-lg:col-span-2">
+        <StageBadge status={lead.status} />
+        <InterestBadge summary={interest?.summary} />
+      </p>
+      <p className="min-w-0 text-[0.8125rem] text-sub [overflow-wrap:anywhere] max-lg:col-span-2 max-lg:border-t max-lg:border-stone-200 max-lg:pt-2 lg:text-right">
+        <span className="block">
+          Owner: <span className="font-semibold text-ink">{owner}</span>
+        </span>
+        <span className="block">Last activity: {active}</span>
+      </p>
+    </li>
+  );
+}
+
 function Leads() {
   const { zone, isAdmin, user } = useMe();
   const fromUrl = useSearchParams().get("status") ?? "";
@@ -114,6 +210,8 @@ function Leads() {
   const phone = usePhoneSearch(digits, status, assignee);
   const users = useUsers();
   const assigneeName = useAssigneeName();
+  const latest = useLatestCalls();
+  const today = dayOf(new Date(useNow()), zone);
   const active = digits ? phone : paged;
   const leads = digits ? (phone.data?.items ?? []) : paged.items;
   const filtered = Boolean(term || status || assignee);
@@ -128,51 +226,42 @@ function Leads() {
           </Button>
         }
       />
-      <form
-        role="search"
-        className="mb-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_12rem]"
-        onSubmit={(event) => event.preventDefault()}
-      >
-        <Field label="Search by name or phone">
-          {(props) => (
-            <input
-              {...props}
-              type="search"
-              maxLength={120}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          )}
-        </Field>
-        <Field label="Status">
-          {(props) => (
-            <select {...props} value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All statuses</option>
-              {LEAD_STATUSES.map((item) => (
-                <option key={item} value={item}>
-                  {statusLabel(item)}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
-        <Field label="Assigned to">
-          {(props) => (
-            <select {...props} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-              <option value="">Anyone</option>
-              <option value="me">Me</option>
-              {isAdmin &&
-                users.data
-                  ?.filter((item) => item.id !== user.id)
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.full_name}
-                    </option>
-                  ))}
-            </select>
-          )}
-        </Field>
-      </form>
+      <div className={cn(TOOLBAR, "mb-4 flex flex-col gap-3")}>
+        <form
+          role="search"
+          className="grid grid-cols-[minmax(0,1fr)_7.5rem] gap-2 sm:grid-cols-[minmax(0,1fr)_14rem] sm:gap-3"
+          onSubmit={(event) => event.preventDefault()}
+        >
+          <Field label="Search by name or phone">
+            {(props) => (
+              <input
+                {...props}
+                type="search"
+                maxLength={120}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="Assigned to">
+            {(props) => (
+              <select {...props} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                <option value="">Anyone</option>
+                <option value="me">Me</option>
+                {isAdmin &&
+                  users.data
+                    ?.filter((item) => item.id !== user.id)
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.full_name}
+                      </option>
+                    ))}
+              </select>
+            )}
+          </Field>
+        </form>
+        <StageFilter value={status} onChange={setStatus} />
+      </div>
 
       {active.isLoading && <Loading what="Loading leads" />}
       <ErrorNote error={active.error} retry={() => void active.refetch()} />
@@ -187,53 +276,27 @@ function Leads() {
         </p>
       )}
       {leads.length > 0 && (
-        <div className="rounded-lg border border-stone-300 bg-white">
-          <table className="block w-full md:table">
-            <thead className="hidden border-b border-stone-300 text-xs text-stone-600 md:table-header-group">
-              <tr>
-                {["Customer", "Looking for", "Status", "Assigned to", "Added"].map((heading) => (
-                  <th key={heading} className="px-3 py-2 text-left font-semibold">
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="block divide-y divide-stone-200 md:table-row-group">
-              {leads.map((lead) => (
-                <tr key={lead.id} className="block px-3 py-2.5 md:table-row md:p-0 md:align-top">
-                  <td className="block md:table-cell md:px-3 md:py-2">
-                    <Link href={`/leads/${lead.id}`} className="link font-semibold">
-                      {lead.name ?? "Name not known"}
-                    </Link>
-                    <span className="block text-xs text-stone-600">{lead.phone_e164}</span>
-                  </td>
-                  <td className="block break-words md:table-cell md:px-3 md:py-2">{wants(lead)}</td>
-                  <td className="mt-1 mr-3 inline-block md:table-cell md:px-3 md:py-2">
-                    <Badge tone={lead.status === "do_not_contact" ? "bad" : "neutral"}>
-                      {statusLabel(lead.status)}
-                    </Badge>
-                  </td>
-                  <td className="mr-3 inline-block text-xs md:table-cell md:px-3 md:py-2 md:text-sm">
-                    {assigneeName(lead.assigned_user_id)}
-                  </td>
-                  <td className="inline-block text-xs text-stone-600 md:table-cell md:px-3 md:py-2 md:text-sm">
-                    {date(lead.created_at, zone)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {!digits && paged.hasNextPage && (
-        <Button
-          className="mt-3"
-          disabled={paged.isFetchingNextPage}
-          onClick={() => void paged.fetchNextPage()}
+        <ul
+          aria-label="Leads"
+          className="grid grid-cols-[minmax(0,1fr)] gap-2.5 md:max-lg:grid-cols-2"
         >
-          {paged.isFetchingNextPage ? "Loading…" : "Load more"}
-        </Button>
+          {leads.map((lead) => {
+            const call = latest.at.get(lead.id);
+            const last =
+              call && Date.parse(call) > Date.parse(lead.updated_at) ? call : lead.updated_at;
+            return (
+              <LeadCard
+                key={lead.id}
+                lead={lead}
+                interest={latest.interest.get(lead.id)}
+                active={dueLabel(last, zone, today)}
+                owner={assigneeName(lead.assigned_user_id)}
+              />
+            );
+          })}
+        </ul>
       )}
+      {!digits && <LoadMore list={paged} />}
       {adding && <AddLead onClose={() => setAdding(false)} />}
     </>
   );

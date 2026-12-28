@@ -5,11 +5,14 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { CallbackCard } from "@/components/callbacks";
-import { CallList } from "@/components/calls";
+import { CallList, InterestBadge, summaryLine, TestBadge } from "@/components/calls";
 import { FollowupList } from "@/components/followups";
+import { hasLongWord, Initials } from "@/components/initials";
+import { PhoneIcon } from "@/components/nav-icons";
+import { DemoBadge, FrontImage } from "@/components/property-image";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, PageHeader } from "@/components/ui/card";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Confirm } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Empty, ErrorNote, Loading } from "@/components/ui/states";
@@ -18,12 +21,14 @@ import { api, query } from "@/lib/api";
 import {
   date,
   dateTime,
+  duration,
   FIELD_LABELS,
   fieldValue,
   FOLLOWUP_KINDS,
   money,
   moneyInput,
   parseMoney,
+  requirementLine,
   statusLabel,
   words,
   zonedIso,
@@ -40,8 +45,25 @@ import {
   type Page,
   type Requirements,
 } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const FIELDS = Object.keys(FIELD_LABELS) as (keyof Requirements)[];
+
+const known = (value: unknown) => value !== null && value !== "";
+
+/** What the salesperson still has to ask. Either end of the budget answers it. */
+function missing(lead: Lead): string[] {
+  const asks: [string, boolean][] = [
+    ["city", known(lead.city)],
+    ["locality", known(lead.locality)],
+    ["property type", known(lead.property_type)],
+    ["BHK", known(lead.bhk)],
+    ["budget", known(lead.budget_min_inr) || known(lead.budget_max_inr)],
+    ["purpose", known(lead.purpose)],
+    ["timeline", known(lead.timeline)],
+  ];
+  return asks.filter(([, have]) => !have).map(([label]) => label);
+}
 
 /** The server's timeline text names fields as the database does. */
 function readable(summary: string): string {
@@ -55,7 +77,7 @@ function readable(summary: string): string {
 function Source({ source, what = "" }: { source: FieldSource | undefined; what?: string }) {
   if (source?.source === "ai_call") {
     return (
-      <span className="text-xs text-stone-600">
+      <span className="text-[0.8125rem] text-stone-600">
         {source.call_id ? (
           <Link href={`/calls/${source.call_id}`} className="link">
             {what}from AI call
@@ -68,7 +90,7 @@ function Source({ source, what = "" }: { source: FieldSource | undefined; what?:
   }
   if (source?.source === "user") {
     return (
-      <span className="text-xs text-stone-600">
+      <span className="text-[0.8125rem] text-stone-600">
         {what}entered by a person
       </span>
     );
@@ -139,7 +161,7 @@ function EditForm({ lead, onDone }: { lead: Lead; onDone: () => void }) {
   );
 
   return (
-    <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+    <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
       {input("name", "Name", 120)}
       {input("city", "City", 60)}
       {input("locality", "Locality", 80)}
@@ -170,10 +192,10 @@ function EditForm({ lead, onDone }: { lead: Lead; onDone: () => void }) {
       {input("budget_min_inr", "Budget from", 30, "For example 70 lakh")}
       {input("budget_max_inr", "Budget up to", 30, "For example 1.2 crore")}
       {input("timeline", "Timeline", 120)}
-      <Field label="Notes" className="sm:col-span-2">
+      <Field label="Notes" className="sm:col-span-2 lg:col-span-1">
         {(props) => <textarea {...props} rows={3} maxLength={2000} {...bind("notes")} />}
       </Field>
-      <div className="sm:col-span-2">
+      <div className="sm:col-span-2 lg:col-span-1">
         <ErrorNote error={problem || save.error} />
         <div className="flex gap-2">
           <Button type="submit" variant="primary" disabled={save.isPending}>
@@ -188,6 +210,7 @@ function EditForm({ lead, onDone }: { lead: Lead; onDone: () => void }) {
 
 function Wants({ lead }: { lead: Lead }) {
   const [editing, setEditing] = useState(false);
+  const unknown = missing(lead);
   return (
     <Card
       title="What they want"
@@ -196,19 +219,23 @@ function Wants({ lead }: { lead: Lead }) {
       {editing ? (
         <EditForm lead={lead} onDone={() => setEditing(false)} />
       ) : (
-        <dl className="grid gap-x-6 sm:grid-cols-2">
-          {FIELDS.map((field) => (
-            <div key={field} className={field === "notes" ? "py-1.5 sm:col-span-2" : "py-1.5"}>
-              <dt className="text-xs font-semibold text-stone-600">{FIELD_LABELS[field]}</dt>
-              <dd className="flex flex-wrap items-baseline gap-x-2 break-words">
-                <span className={lead[field] === null ? "text-stone-600" : "font-medium"}>
-                  {fieldValue(field, lead[field])}
-                </span>
-                <Source source={lead.field_sources[field]} />
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <>
+          <dl className="grid grid-cols-2 gap-x-4">
+            {FIELDS.filter((field) => known(lead[field])).map((field) => (
+              <div
+                key={field}
+                className={cn("min-w-0 border-b border-stone-200 py-2", field === "notes" && "col-span-2")}
+              >
+                <dt className="text-[0.8125rem] text-stone-600">{FIELD_LABELS[field]}</dt>
+                <dd className="[overflow-wrap:anywhere]">
+                  <span className="block font-medium">{fieldValue(field, lead[field])}</span>
+                  <Source source={lead.field_sources[field]} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {unknown.length > 0 && <p className="pt-2">Still to find out: {unknown.join(", ")}</p>}
+        </>
       )}
     </Card>
   );
@@ -274,7 +301,7 @@ function Manage({ lead }: { lead: Lead }) {
           </Field>
         ) : (
           <div>
-            <p className="text-xs font-semibold text-stone-700">Assigned to</p>
+            <p className="text-[0.8125rem] font-semibold text-stone-700">Assigned to</p>
             <p className="flex flex-wrap items-center gap-2">
               {assigneeName(lead.assigned_user_id)}
               {lead.assigned_user_id !== user.id && (
@@ -382,7 +409,14 @@ function AddFollowup({ leadId }: { leadId: string }) {
   );
 }
 
-function MatchList({ leadId, onBook }: { leadId: string; onBook: (propertyId: string) => void }) {
+function MatchList({
+  leadId,
+  onBook,
+}: {
+  leadId: string;
+  /** Left out when no visit may be booked. */
+  onBook?: (propertyId: string) => void;
+}) {
   const matches = useQuery({
     queryKey: ["matches", leadId],
     queryFn: () => api<Matches>(`/leads/${leadId}/matches`),
@@ -397,24 +431,32 @@ function MatchList({ leadId, onBook }: { leadId: string; onBook: (propertyId: st
       {data && !data.results.length && data.closest && (
         <p className="mb-1 text-amber-900">No exact match. This is the closest one.</p>
       )}
-      <ul className="divide-y divide-stone-200">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
         {shown.map(({ property, price_verified, reasons }) => (
-          <li key={property.id} className="flex flex-wrap items-start justify-between gap-2 py-2">
-            <div className="min-w-0 flex-1 basis-52">
-              <p className="break-words font-semibold">
-                {property.name}, {property.locality}
+          <li key={property.id} className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-blush p-3.5">
+            <div className="w-24 shrink-0">
+              <FrontImage property={property} className="rounded-sm" />
+            </div>
+            <div className="min-w-0 flex-1 basis-40">
+              <p className="font-semibold [overflow-wrap:anywhere]">
+                <Link href={`/properties/${property.id}`} className="link">
+                  {property.name}, {property.locality}
+                </Link>
               </p>
               <p className="flex flex-wrap items-center gap-2">
                 {money(property.price_inr)}
                 <Badge tone={price_verified ? "good" : "warn"}>
                   {price_verified ? "Price verified" : "Confirm price before quoting"}
                 </Badge>
+                <DemoBadge property={property} />
               </p>
-              <p className="text-xs text-stone-600">{reasons.join(" · ")}</p>
+              <p className="text-[0.8125rem] text-stone-600">{reasons.join(" · ")}</p>
             </div>
-            <Button onClick={() => onBook(property.id)}>
-              Book visit<span className="sr-only">: {property.name}</span>
-            </Button>
+            {onBook && (
+              <Button onClick={() => onBook(property.id)}>
+                Book visit<span className="sr-only">: {property.name}</span>
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -441,11 +483,47 @@ function Calls({ detail }: { detail: LeadDetail }) {
       customer_phone: detail.lead.phone_e164,
       metrics: null,
       summary: found?.summary,
+      is_test: found?.is_test ?? call.is_test,
     };
   });
+  const [newest, ...older] = [...calls].sort(
+    (a, b) => Date.parse(b.started_at) - Date.parse(a.started_at),
+  );
   return (
     <Card title="Calls">
-      {calls.length ? <CallList calls={calls} zone={zone} /> : <Empty>No calls with this lead.</Empty>}
+      {newest ? (
+        <>
+          <article aria-label="Latest call" className="mb-1 rounded-md bg-blush p-4">
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Link href={`/calls/${newest.id}`} className="link font-semibold">
+                {dateTime(newest.started_at, zone)}
+              </Link>
+              <span className="text-stone-600">
+                {words(newest.direction)} · {duration(newest.started_at, newest.ended_at)}
+              </span>
+              <InterestBadge summary={newest.summary} />
+              <TestBadge call={newest} />
+            </p>
+            <p className="mt-2 max-w-prose [overflow-wrap:anywhere]">
+              {summaries.isLoading
+                ? "Loading the summary…"
+                : summaries.isError
+                  ? "The summary could not be loaded. Open the call to see it."
+                  : summaryLine(newest.summary)}
+            </p>
+            {newest.summary?.status === "done" && newest.summary.next_step && (
+              <div className="mt-2 border-t border-stone-200 pt-2">
+                <p className="max-w-prose [overflow-wrap:anywhere]">
+                  <span className="font-semibold">Next step:</span> {newest.summary.next_step}
+                </p>
+              </div>
+            )}
+          </article>
+          {older.length > 0 && <CallList calls={older} zone={zone} />}
+        </>
+      ) : (
+        <Empty>No calls with this lead. Calls appear here with their summaries.</Empty>
+      )}
     </Card>
   );
 }
@@ -461,56 +539,101 @@ export default function LeadPage() {
     return <ErrorNote error={detail.error} retry={() => void detail.refetch()} />;
   }
   const { lead, visits, followups, timeline } = detail.data;
+  const stopped = Boolean(lead.do_not_contact_at) || lead.status === "do_not_contact";
+  const line = requirementLine(lead);
+  const name = lead.name ?? "Name not known";
 
   return (
     <>
-      <PageHeader title={lead.name ?? "Name not known"}>
-        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <a href={`tel:${lead.phone_e164}`} className="link text-base font-medium">
-            {lead.phone_e164}
-          </a>
-          <Source source={lead.field_sources.name} what="Name " />
-          <Badge tone={lead.status === "do_not_contact" ? "bad" : "accent"}>
-            {statusLabel(lead.status)}
-          </Badge>
-          <span>Added {date(lead.created_at, zone)}</span>
-        </p>
-      </PageHeader>
+      <header className="day-ground mb-4 flex flex-wrap items-center gap-x-5 gap-y-3 rounded-[1.625rem] p-4 md:mb-[1.375rem] md:p-6 xl:rounded-[1.875rem]">
+        <Initials name={lead.name} leadId={lead.id} size={72} className="border-4 border-sheet max-md:hidden" />
+        <Initials name={lead.name} leadId={lead.id} size={52} className="border-[3px] border-sheet md:hidden" />
+        <div className="min-w-0 flex-1 basis-52">
+          <h1
+            className={cn(
+              "page-title [overflow-wrap:anywhere]",
+              hasLongWord(name) && "!text-[1.25rem] md:!text-[1.5rem]",
+            )}
+          >
+            {name}
+          </h1>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-stone-700">
+            <Badge tone={lead.status === "do_not_contact" ? "bad" : "neutral"}>
+              {statusLabel(lead.status)}
+            </Badge>
+            {stopped ? (
+              <span className="font-semibold tabular-nums text-ink">{lead.phone_e164}</span>
+            ) : (
+              <a href={`tel:${lead.phone_e164}`} className="link font-semibold tabular-nums">
+                {lead.phone_e164}
+              </a>
+            )}
+            <Source source={lead.field_sources.name} what="Name " />
+            <span className="text-[0.8125rem]">Added {date(lead.created_at, zone)}</span>
+          </p>
+          {line && (
+            <p className="mt-1.5 text-[1.0625rem] font-semibold [overflow-wrap:anywhere]">{line}</p>
+          )}
+        </div>
+        {!stopped && (
+          // On a phone this is a bar just above the bottom navigation.
+          <div
+            data-actionbar
+            className="flex gap-2 max-md:fixed max-md:inset-x-0 max-md:bottom-(--tabbar) max-md:z-10 max-md:h-(--actionbar) max-md:items-center max-md:border-b max-md:border-stone-200 max-md:bg-sheet max-md:px-4"
+          >
+            <a
+              href={`tel:${lead.phone_e164}`}
+              className={cn(buttonVariants({ variant: "primary" }), "min-h-11 flex-1 md:min-w-36")}
+            >
+              <PhoneIcon />
+              Call
+            </a>
+            <Button
+              className="min-h-11 flex-1 md:min-w-36 md:bg-sheet md:hover:bg-blush"
+              onClick={() => setBooking({})}
+            >
+              Book visit
+            </Button>
+          </div>
+        )}
+      </header>
       {lead.do_not_contact_at && (
-        <p role="note" className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-red-900">
+        <p role="note" className="mb-4 rounded-md bg-danger p-4 font-semibold text-white md:mb-[1.375rem]">
           This customer asked not to be contacted on {date(lead.do_not_contact_at, zone)}. Do not
           call or message them.
         </p>
       )}
       <ErrorNote error={detail.error} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
-        <div className="flex min-w-0 flex-col gap-4">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:gap-[1.375rem] lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
+        <div className="flex min-w-0 flex-col gap-4 md:gap-[1.375rem]">
           <CallbackCard leadId={lead.id} />
           <Card title="Follow-ups">
             <FollowupList items={followups} />
             <AddFollowup leadId={lead.id} />
           </Card>
-          <Wants lead={lead} />
           <Calls detail={detail.data} />
-          <Card
-            title="Site visits"
-            action={
-              !lead.do_not_contact_at && <Button onClick={() => setBooking({})}>Book visit</Button>
-            }
-          >
-            {visits.length ? <VisitList visits={visits} /> : <Empty>No visits yet.</Empty>}
+          <Card title="Site visits">
+            {visits.length ? (
+              <VisitList visits={visits} />
+            ) : (
+              <Empty>No visits yet. Booked visits appear here.</Empty>
+            )}
           </Card>
+          <MatchList
+            leadId={lead.id}
+            onBook={stopped ? undefined : (property) => setBooking({ property })}
+          />
         </div>
-        <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4 md:gap-[1.375rem]">
+          <Wants lead={lead} />
           <Manage key={`${lead.status}|${lead.assigned_user_id}`} lead={lead} />
-          <MatchList leadId={lead.id} onBook={(property) => setBooking({ property })} />
           <Card title="Timeline">
             {!timeline.length && <Empty>Nothing has happened yet.</Empty>}
             <ol className="flex flex-col gap-2.5">
               {timeline.map((item) => (
-                <li key={item.id} className="border-l-2 border-stone-300 pl-3">
-                  <p className="break-words">{readable(item.summary)}</p>
-                  <p className="text-xs text-stone-600">
+                <li key={item.id} className="border-l-2 border-coral pl-3">
+                  <p className="[overflow-wrap:anywhere]">{readable(item.summary)}</p>
+                  <p className="text-[0.8125rem] text-stone-600">
                     {dateTime(item.created_at, zone)} ·{" "}
                     {item.actor_type === "ai" ? "AI agent" : item.actor_type === "user" ? "Person" : "System"}
                   </p>

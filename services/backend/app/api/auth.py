@@ -31,7 +31,9 @@ class LoginThrottle:
         max_per_ip: int = 20,
         window_seconds: float = 900,
         max_keys: int = 10_000,
+        message: str = "Too many failed logins. Try again later.",
     ) -> None:
+        self._message = message
         self._clock = clock
         self._limits = {"email": max_per_email, "ip": max_per_ip}
         self._window = window_seconds
@@ -55,7 +57,7 @@ class LoginThrottle:
         recent = [self._recent(key, now) for key in keys]
         for key, attempts in zip(keys, recent, strict=True):
             if len(attempts) >= self._limits[key[0]]:
-                raise DomainError("rate_limited", "Too many failed logins. Try again later.")
+                raise DomainError("rate_limited", self._message)
         for key, attempts in zip(keys, recent, strict=True):
             self._attempts[key] = [*attempts, now]
             self._attempts.move_to_end(key)
@@ -92,6 +94,15 @@ class NewUserBody(_Body):
 
 class UserPatch(_Body):
     active: StrictBool
+
+
+class PasswordReset(_Body):
+    password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
+
+
+class PasswordChange(_Body):
+    current_password: str = Field(min_length=1, max_length=auth.MAX_PASSWORD_LENGTH)
+    new_password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
 
 
 async def _me(db: Database, user: auth.CurrentUser) -> dict:
@@ -154,6 +165,23 @@ async def me(user: SignedIn, db: Db) -> dict:
     return await _me(db, user)
 
 
+@router.post("/auth/password", status_code=204)
+async def change_password(body: PasswordChange, request: Request, user: SignedIn, db: Db) -> None:
+    # Checked first, so that a new password that will be refused costs no attempt.
+    auth.check_password(body.new_password)
+    throttle: LoginThrottle = request.app.state.password_throttle
+    ip = request.client.host if request.client else "unknown"
+    started = throttle.start(str(user.user_id), ip)
+    await auth.change_password(
+        db,
+        user,
+        request.cookies[SESSION_COOKIE],
+        body.current_password,
+        body.new_password,
+    )
+    throttle.succeeded(str(user.user_id), ip, started)
+
+
 @router.get("/users")
 async def list_users(admin: Admin, db: Db) -> list[auth.User]:
     async with db.tenant(admin.org_id) as connection:
@@ -180,4 +208,16 @@ async def update_user(user_id: UUID, body: UserPatch, admin: Admin, db: Db) -> a
             Actor("user", user_id=admin.user_id),
             user_id,
             body.active,
+        )
+
+
+@router.post("/users/{user_id}/password", status_code=204)
+async def reset_password(user_id: UUID, body: PasswordReset, admin: Admin, db: Db) -> None:
+    async with db.tenant(admin.org_id) as connection:
+        await auth.reset_password(
+            connection,
+            admin.org_id,
+            Actor("user", user_id=admin.user_id),
+            user_id,
+            body.password,
         )

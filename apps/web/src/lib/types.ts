@@ -11,8 +11,10 @@ export interface Me {
 
 export interface User {
   id: string;
+  email: string;
   full_name: string;
   role: Role;
+  takes_visits: boolean;
   active: boolean;
 }
 
@@ -85,6 +87,8 @@ export interface LeadCall {
   started_at: string;
   ended_at: string | null;
   has_recording: boolean;
+  /** A call from the developer phone or from "Talk to the agent". */
+  is_test?: boolean;
 }
 
 export interface Visit {
@@ -140,6 +144,37 @@ export interface Property {
   possession: string | null;
   published: boolean;
   available: boolean;
+  amenities: string[];
+  purposes: Purpose[];
+  /** In display order. */
+  images: PropertyImage[];
+  is_demo: boolean;
+}
+
+export interface PropertyImage {
+  id: string;
+  kind: "photo" | "floor_plan";
+  caption: string | null;
+  is_drawing: boolean;
+  width: number;
+  height: number;
+}
+
+export interface LiveCall {
+  id: string;
+  lead_id: string | null;
+  lead_name: string | null;
+  direction: "inbound" | "outbound";
+  is_test: boolean;
+  started_at: string;
+}
+
+export interface OrgSettings {
+  agent_name: string;
+  visit_minutes: number;
+  price_fresh_days: number;
+  lines: string[];
+  browser_calls: boolean;
 }
 
 export interface Match {
@@ -185,6 +220,9 @@ export interface CallItem extends LeadCall {
 
 export interface CallDetail extends CallItem {
   transcript: Turn[];
+  telephony_provider?: string;
+  voice_provider?: string;
+  voice_model?: string;
 }
 
 export interface Counts {
@@ -196,6 +234,8 @@ export interface Counts {
 export interface Dashboard {
   today: Counts;
   last_7_days: Counts;
+  /** The last 7 days, oldest first, today last. Absent on an older server. */
+  daily?: (Counts & { date: string })[];
   open_followups: number;
   overdue_followups: number;
   leads_by_status: Partial<Record<LeadStatus, number>>;

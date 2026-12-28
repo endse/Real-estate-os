@@ -1,9 +1,10 @@
 "use client";
 
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { api, query } from "./api";
 import { useMe } from "./session";
-import type { CallItem, LeadDetail, Page, Property, User } from "./types";
+import type { CallItem, Lead, LeadDetail, Page, Property, User } from "./types";
 
 /** Follows next_cursor one page at a time. */
 export function usePaged<T>(
@@ -33,8 +34,7 @@ export function useLead(id: string) {
   return useQuery({ queryKey: ["lead", id], queryFn: () => api<LeadDetail>(`/leads/${id}`) });
 }
 
-/** Visits carry no customer name, so it is read from each lead. */
-export function useLeadNames(ids: string[]): Map<string, string> {
+function useLeadQueries(ids: string[]) {
   const unique = [...new Set(ids)];
   const results = useQueries({
     queries: unique.map((id) => ({
@@ -42,12 +42,54 @@ export function useLeadNames(ids: string[]): Map<string, string> {
       queryFn: () => api<LeadDetail>(`/leads/${id}`),
     })),
   });
+  return unique.map((id, index) => [id, results[index]] as const);
+}
+
+/** Visits carry no customer name, so it is read from each lead. */
+export function useLeadNames(ids: string[]): Map<string, string> {
   const names = new Map<string, string>();
-  results.forEach((result, index) => {
+  for (const [id, result] of useLeadQueries(ids)) {
     const lead = result.data?.lead;
-    if (lead) names.set(unique[index], lead.name ?? "Name not known");
-  });
+    if (lead) names.set(id, lead.name ?? "Name not known");
+  }
   return names;
+}
+
+export interface Contact {
+  lead: Lead | undefined;
+  /** The lead is known to be marked do-not-contact. */
+  stopped: boolean;
+  /**
+   * Call and Book visit may be offered. Only for an up-to-date lead that is not marked: never
+   * while it is loading or being read again, nor after that failed.
+   */
+  allowed: boolean;
+}
+
+export function useContacts(ids: string[]): Map<string, Contact> {
+  return new Map(
+    useLeadQueries(ids).map(([id, result]) => {
+      const lead = result.data?.lead;
+      const stopped = Boolean(lead?.do_not_contact_at) || lead?.status === "do_not_contact";
+      const current = result.isSuccess && result.fetchStatus === "idle";
+      return [id, { lead, stopped, allowed: current && Boolean(lead) && !stopped }];
+    }),
+  );
+}
+
+/** The time now in milliseconds, moving on at each new minute. */
+export function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      setNow(Date.now());
+      timer = setTimeout(tick, 60_000 - (Date.now() % 60_000));
+    };
+    timer = setTimeout(tick, 60_000 - (Date.now() % 60_000));
+    return () => clearTimeout(timer);
+  }, []);
+  return now;
 }
 
 /** Only admins may list users. */

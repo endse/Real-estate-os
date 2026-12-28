@@ -3,7 +3,7 @@ import { expect, test } from "./mock";
 
 const SCREENS = [
   ["login", "/login", "Sign in"],
-  ["dashboard", "/", "Dashboard"],
+  ["dashboard", "/", "Monday, 28 December"],
   ["leads", "/leads", "Leads"],
   ["lead", `/leads/${id(2, 1)}`, "Anita Verma"],
   ["calls", "/calls", "Calls"],

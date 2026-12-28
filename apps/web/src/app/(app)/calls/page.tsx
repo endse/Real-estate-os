@@ -1,36 +1,32 @@
 "use client";
 
-import { CallList } from "@/components/calls";
-import { Button } from "@/components/ui/button";
+import { CallDays } from "@/components/calls";
+import { LiveCalls } from "@/components/live-calls";
+import { TalkToAgent } from "@/components/talk-dialog";
 import { PageHeader } from "@/components/ui/card";
-import { Empty, ErrorNote, Loading } from "@/components/ui/states";
-import { pollPending, usePaged } from "@/lib/queries";
+import { Empty, ErrorNote, Loading, LoadMore } from "@/components/ui/states";
+import { dayOf } from "@/lib/format";
+import { pollPending, useNow, usePaged } from "@/lib/queries";
 import { useMe } from "@/lib/session";
 import type { CallItem } from "@/lib/types";
 
 export default function CallsPage() {
   const { zone } = useMe();
+  const today = dayOf(new Date(useNow()), zone);
   const calls = usePaged<CallItem>(["calls", "all"], "/calls", {}, pollPending);
   return (
     <>
-      <PageHeader title="Calls">Newest first. Open a call to read what was said.</PageHeader>
+      <PageHeader title="Calls" action={<TalkToAgent />}>
+        Newest first. Open a call to read what was said.
+      </PageHeader>
+      <LiveCalls />
       {calls.isLoading && <Loading what="Loading calls" />}
       <ErrorNote error={calls.error} retry={() => void calls.refetch()} />
-      {calls.data && !calls.items.length && <Empty>No calls yet.</Empty>}
-      {calls.items.length > 0 && (
-        <div className="rounded-lg border border-stone-300 bg-white px-3">
-          <CallList calls={calls.items} zone={zone} />
-        </div>
+      {calls.data && !calls.items.length && (
+        <Empty>No calls yet. Calls appear here with their summaries.</Empty>
       )}
-      {calls.hasNextPage && (
-        <Button
-          className="mt-3"
-          disabled={calls.isFetchingNextPage}
-          onClick={() => void calls.fetchNextPage()}
-        >
-          {calls.isFetchingNextPage ? "Loading…" : "Load more"}
-        </Button>
-      )}
+      <CallDays calls={calls.items} zone={zone} today={today} />
+      <LoadMore list={calls} />
     </>
   );
 }

@@ -1,5 +1,6 @@
 """Call records, their summaries and their recordings."""
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -10,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.deps import Db, SignedIn
-from app.api.leads import PageSize, actor, in_org_time
+from app.api.leads import Now, PageSize, actor, in_org_time
 from app.domain import calls, summaries
 from app.domain.common import NotFound, record_audit
 
@@ -78,6 +79,13 @@ async def list_calls(
         )
         items = await list_items(connection, user.org_id, page.items)
     return {"items": items, "next_cursor": page.next_cursor}
+
+
+@router.get("/live")
+async def live_calls(user: SignedIn, db: Db, request: Request, now: Now) -> dict:
+    since = now - timedelta(seconds=request.app.state.settings.max_call_seconds)
+    async with db.tenant(user.org_id) as connection:
+        return {"items": await calls.list_live(connection, user.org_id, since)}
 
 
 @router.get("/{call_id}")

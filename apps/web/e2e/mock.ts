@@ -1,5 +1,5 @@
 import { expect, type Page, type Route, test as base } from "@playwright/test";
-import type { Callback } from "../src/lib/types";
+import type { Callback, Dashboard, LiveCall, OrgSettings } from "../src/lib/types";
 import * as fx from "./fixtures";
 
 export interface Seen {
@@ -33,6 +33,40 @@ export class MockApi {
   /** Errors the next public enquiries answer with, in order. */
   enquiryErrors: { status: number; code: string; message: string }[] = [];
   seen: Seen[] = [];
+  users = fx.users.map((user) => ({ ...user }));
+  live: LiveCall[] = [];
+  liveFails = false;
+  orgSettings: OrgSettings = {
+    agent_name: "Asha",
+    visit_minutes: 60,
+    price_fresh_days: 30,
+    lines: ["+918000000000"],
+    browser_calls: false,
+  };
+  /** The next browser call request is refused with this. */
+  browserCallError: { status: number; code: string; message: string } | null = null;
+  /** File names the image upload refuses. */
+  badUploads: string[] = [];
+  /** The next property create or edit answers with this message. */
+  propertyError = "";
+  uploaded = 0;
+  today = { calls: 4, new_leads: 2, visits_booked: 1 };
+  week = { calls: 31, new_leads: 17, visits_booked: 6 };
+  /** Oldest first, today last; sums to `week`. Undefined behaves like an older server. */
+  daily: Dashboard["daily"] = [
+    [3, 3, 1],
+    [5, 2, 0],
+    [4, 4, 2],
+    [6, 1, 1],
+    [2, 3, 0],
+    [7, 2, 1],
+    [4, 2, 1],
+  ].map(([calls, new_leads, visits_booked], n) => ({
+    date: `2026-12-${22 + n}`,
+    calls,
+    new_leads,
+    visits_booked,
+  }));
 
   requests(method: string, path: RegExp) {
     return this.seen.filter((r) => r.method === method && path.test(r.path));
@@ -77,8 +111,52 @@ export class MockApi {
       this.signedIn = false;
       return route.fulfill({ status: 204 });
     }
-    if (path === "/users") {
-      return this.role === "admin" ? json(fx.users) : fail(403, "forbidden", "Only an admin can do that.");
+    const admin = () => this.role === "admin";
+    const forbidden = () => fail(403, "forbidden", "Only an admin can do that.");
+    if (path === "/auth/password") {
+      if (body().current_password !== "correct-password") {
+        return fail(422, "wrong_password", "The current password is wrong.");
+      }
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/users" || path.startsWith("/users/")) {
+      if (!admin()) return forbidden();
+      const [, userId, action] = path.split("/").filter(Boolean);
+      if (action === "password") return route.fulfill({ status: 204 });
+      if (userId) {
+        const user = this.users.find((u) => u.id === userId)!;
+        user.active = body().active;
+        return json(user);
+      }
+      if (method === "POST") {
+        const { email, full_name, role, takes_visits } = body();
+        const user = { id: fx.id(1, this.users.length + 1), email, full_name, role, takes_visits, active: true };
+        this.users.push(user);
+        return json(user, 201);
+      }
+      return json(this.users);
+    }
+    if (path === "/org-settings") {
+      if (!admin()) return forbidden();
+      if (method === "PATCH") Object.assign(this.orgSettings, body());
+      return json(this.orgSettings);
+    }
+    if (path === "/calls/live") {
+      return this.liveFails ? fail(500, "internal", "Something went wrong.") : json({ items: this.live });
+    }
+    if (path === "/browser-calls") {
+      if (!admin()) return forbidden();
+      const error = this.browserCallError;
+      if (error) return fail(error.status, error.code, error.message);
+      return json({ url: "ws://localhost:8090/ws/browser", token: "test-token-1", expires_at: fx.NOW }, 201);
+    }
+    if (path.startsWith("/property-images/")) {
+      const imageId = path.split("/")[2];
+      if (method === "DELETE") {
+        for (const p of this.properties) p.images = p.images.filter((i) => i.id !== imageId);
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ contentType: "image/svg+xml", body: drawing(imageId) });
     }
 
     const parts = path.split("/").filter(Boolean);
@@ -116,8 +194,9 @@ export class MockApi {
     if (area === "dashboard") {
       if (!this.dashboard) return json({ detail: "Not Found" }, 404);
       return json({
-        today: { calls: 4, new_leads: 2, visits_booked: 1 },
-        last_7_days: { calls: 31, new_leads: 17, visits_booked: 6 },
+        today: this.today,
+        last_7_days: this.week,
+        daily: this.daily,
         open_followups: this.followups.length,
         overdue_followups: this.followups.filter((f) => f.overdue).length,
         leads_by_status: { new: 6, contacted: 4, qualified: 3, visit_scheduled: 2, lost: 1 },
@@ -234,7 +313,54 @@ export class MockApi {
         }
         return json({ dry_run: dry, rows: 2, created: dry ? 0 : 1, updated: dry ? 0 : 1 });
       }
-      if (first) return json(this.properties[0]);
+      if (method !== "GET" && !admin()) return forbidden();
+      if (!first && method === "POST") {
+        if (this.propertyError) return fail(409, "conflict", this.propertyError);
+        const made = {
+          ...fx.properties()[1],
+          bhk: null,
+          carpet_area_sqft: null,
+          possession: null,
+          amenities: [],
+          images: [],
+          price_verified_at: null,
+          published: false,
+          ...body(),
+          id: fx.id(4, this.properties.length + 1),
+        };
+        this.properties.push(made);
+        return json(made, 201);
+      }
+      if (first) {
+        const property = this.properties.find((p) => p.id === first);
+        if (!property) return fail(404, "not_found", "Property not found.");
+        if (second === "images" && method === "POST") {
+          const sent = request.postDataBuffer()!.toString("latin1");
+          const name = /filename="([^"]*)"/.exec(sent)![1];
+          if (this.badUploads.includes(name)) {
+            return fail(422, "invalid_image", "That file is not an image.");
+          }
+          const added = fx.image(500 + this.uploaded++);
+          property.images = [...property.images, added];
+          return json(added, 201);
+        }
+        if (second === "images" && method === "PATCH") {
+          property.images = (body().order as string[]).map((x) => property.images.find((i) => i.id === x)!);
+          return json(property.images);
+        }
+        if (second === "details") {
+          if (this.propertyError) return fail(422, "invalid", this.propertyError);
+          const change = body();
+          if ("price_inr" in change && change.price_inr !== property.price_inr) {
+            property.price_verified_at = null;
+          }
+          Object.assign(property, change);
+          return json(property);
+        }
+        if (second === "verify-price") property.price_verified_at = fx.NOW;
+        else if (method === "PATCH") Object.assign(property, body());
+        return json(property);
+      }
       const published = url.searchParams.get("published");
       const available = url.searchParams.get("available");
       return page(
@@ -247,6 +373,14 @@ export class MockApi {
     }
     return fail(404, "not_found", "Not found.");
   }
+}
+
+/** A small flat drawing standing in for a property photo. */
+function drawing(seed: string): string {
+  const hue = (Number(seed.slice(-4)) * 47) % 360;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+<rect width="480" height="360" fill="hsl(${hue},60%,85%)"/><rect y="270" width="480" height="90" fill="hsl(${hue},30%,65%)"/>
+<path d="M130 170 240 90l110 80v120H130z" fill="hsl(${hue},45%,40%)"/><rect x="215" y="220" width="50" height="70" fill="#fff"/></svg>`;
 }
 
 /** A tenth of a second of silence. */

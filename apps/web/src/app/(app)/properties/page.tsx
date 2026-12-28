@@ -1,20 +1,25 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { PropertyForm } from "@/components/property-form";
+import { DemoBadge, FrontImage } from "@/components/property-image";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, PageHeader } from "@/components/ui/card";
-import { Confirm } from "@/components/ui/dialog";
+import { PageHeader, TOOLBAR } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Check, Field } from "@/components/ui/field";
-import { Empty, ErrorNote, Loading } from "@/components/ui/states";
+import { Empty, ErrorNote, Loading, LoadMore } from "@/components/ui/states";
 import { api, ApiError } from "@/lib/api";
-import { date, money, words } from "@/lib/format";
+import { date, facts, money } from "@/lib/format";
 import { usePaged } from "@/lib/queries";
 import { useMe } from "@/lib/session";
 import type { ImportResult, Property } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-function ImportCsv() {
+function ImportCsv({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [publish, setPublish] = useState(false);
@@ -34,7 +39,7 @@ function ImportCsv() {
   const result = run.data;
   const rows = run.error instanceof ApiError ? run.error.rows : undefined;
   return (
-    <Card title="Import from CSV" className="mb-4">
+    <Dialog title="Import from CSV" onClose={onClose}>
       <form
         className="flex flex-col items-start gap-3"
         onSubmit={(event) => {
@@ -45,7 +50,7 @@ function ImportCsv() {
         <Field
           label="CSV file"
           hint="Needed columns: external_ref, name, city, locality, property_type, price."
-          className="w-full max-w-md"
+          className="w-full"
         >
           {(props) => (
             <input
@@ -105,72 +110,46 @@ function ImportCsv() {
           Imported: {result.created} added, {result.updated} updated.
         </p>
       )}
-    </Card>
-  );
-}
-
-function AdminActions({ property }: { property: Property }) {
-  const client = useQueryClient();
-  const [verifying, setVerifying] = useState(false);
-  const done = () => client.invalidateQueries({ queryKey: ["properties"] });
-  const patch = useMutation({
-    mutationFn: (json: { published?: boolean; available?: boolean }) =>
-      api(`/properties/${property.id}`, { method: "PATCH", json }),
-    onSuccess: done,
-  });
-  const verify = useMutation({
-    mutationFn: () => api(`/properties/${property.id}/verify-price`, { method: "POST" }),
-    onSuccess: async () => {
-      await done();
-      setVerifying(false);
-    },
-  });
-  const about = <span className="sr-only">: {property.name}</span>;
-  return (
-    <div className="mt-2 flex flex-wrap gap-2 md:mt-0">
-      <Button disabled={patch.isPending} onClick={() => patch.mutate({ published: !property.published })}>
-        {property.published ? "Unpublish" : "Publish"}
-        {about}
-      </Button>
-      <Button disabled={patch.isPending} onClick={() => patch.mutate({ available: !property.available })}>
-        {property.available ? "Mark sold out" : "Mark available"}
-        {about}
-      </Button>
-      <Button onClick={() => setVerifying(true)}>Verify price{about}</Button>
-      <ErrorNote error={patch.error} />
-      {verifying && (
-        <Confirm
-          title="Is this price still correct?"
-          confirmLabel="Yes, I have checked it"
-          busy={verify.isPending}
-          error={verify.error}
-          onClose={() => setVerifying(false)}
-          onConfirm={() => verify.mutate()}
-        >
-          <p>
-            {property.name}: {money(property.price_inr)}
-          </p>
-        </Confirm>
-      )}
-    </div>
+    </Dialog>
   );
 }
 
 export default function PropertiesPage() {
   const { zone, isAdmin } = useMe();
+  const router = useRouter();
   const [published, setPublished] = useState("");
   const [available, setAvailable] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const list = usePaged<Property>(["properties", published, available], "/properties", {
     published,
     available,
   });
   return (
     <>
-      <PageHeader title="Properties">
+      <PageHeader
+        title="Properties"
+        action={
+          isAdmin && (
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setImporting(true)}>Import CSV</Button>
+              <Button variant="primary" onClick={() => setAdding(true)}>
+                Add property
+              </Button>
+            </div>
+          )
+        }
+      >
         {isAdmin ? "Only published, available listings are offered to callers." : null}
       </PageHeader>
-      {isAdmin && <ImportCsv />}
-      <div className="mb-3 grid gap-3 sm:grid-cols-[12rem_12rem]">
+      {importing && <ImportCsv onClose={() => setImporting(false)} />}
+      {adding && (
+        <PropertyForm
+          onClose={() => setAdding(false)}
+          onSaved={(saved) => router.push(`/properties/${saved.id}`)}
+        />
+      )}
+      <div className={cn(TOOLBAR, "mb-4 grid grid-cols-2 gap-3 sm:grid-cols-[12rem_12rem]")}>
         <Field label="Published">
           {(props) => (
             <select {...props} value={published} onChange={(e) => setPublished(e.target.value)}>
@@ -196,65 +175,50 @@ export default function PropertiesPage() {
         <Empty>No properties{published || available ? " match these filters" : " yet"}.</Empty>
       )}
       {list.items.length > 0 && (
-        <ul className="divide-y divide-stone-200 rounded-lg border border-stone-300 bg-white">
+        <ul
+          aria-label="Properties"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4 md:gap-[1.375rem]"
+        >
           {list.items.map((item) => (
             <li
               key={item.id}
-              className="grid gap-x-4 gap-y-1 p-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]"
+              className="relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-sheet shadow-card hover:bg-blush"
             >
-              <div className="min-w-0">
-                <h2 className="break-words font-semibold">{item.name}</h2>
-                <p className="break-words">
+              <FrontImage property={item} />
+              <div className="flex flex-1 flex-col gap-1.5 p-[1.125rem]">
+                <h2 className="section-title [overflow-wrap:anywhere]">
+                  <Link href={`/properties/${item.id}`} className="stretch !rounded-lg">
+                    {item.name}
+                  </Link>
+                </h2>
+                <p className="[overflow-wrap:anywhere]">
                   {item.locality}, {item.city}
                 </p>
-                <p className="text-xs text-stone-600">
-                  {[
-                    item.bhk ? `${item.bhk} BHK` : null,
-                    words(item.property_type),
-                    item.carpet_area_sqft ? `${item.carpet_area_sqft} sq ft` : null,
-                    item.possession,
-                    item.external_ref,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                <p className="text-[0.8125rem] text-stone-600 [overflow-wrap:anywhere]">
+                  {facts(item)} ·{" "}
+                  <span className="inline-block max-w-full">{item.external_ref}</span>
                 </p>
-              </div>
-              <div>
-                <p className="text-base font-semibold">{money(item.price_inr)}</p>
-                <p className="text-xs text-stone-600">
+                <p className="font-display text-xl font-bold">{money(item.price_inr)}</p>
+                <p className="text-[0.8125rem] text-stone-600">
                   {item.price_verified_at
                     ? `Price verified ${date(item.price_verified_at, zone)}`
                     : "Price never verified"}
                 </p>
-              </div>
-              <div className="flex flex-col gap-2 md:items-end">
-                <p className="flex gap-2">
+                <p className="mt-auto flex flex-wrap gap-2 pt-1">
                   <Badge tone={item.published ? "good" : "neutral"}>
                     {item.published ? "Published" : "Not published"}
                   </Badge>
                   <Badge tone={item.available ? "good" : "warn"}>
                     {item.available ? "Available" : "Not available"}
                   </Badge>
+                  <DemoBadge property={item} />
                 </p>
               </div>
-              {isAdmin && (
-                <div className="md:col-span-3">
-                  <AdminActions property={item} />
-                </div>
-              )}
             </li>
           ))}
         </ul>
       )}
-      {list.hasNextPage && (
-        <Button
-          className="mt-3"
-          disabled={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
-        >
-          {list.isFetchingNextPage ? "Loading…" : "Load more"}
-        </Button>
-      )}
+      <LoadMore list={list} />
     </>
   );
 }

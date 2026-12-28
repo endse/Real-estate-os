@@ -7,6 +7,7 @@ import type {
   Lead,
   Me,
   Property,
+  PropertyImage,
   Summary,
   User,
   Visit,
@@ -32,8 +33,8 @@ export const me = (role: "admin" | "sales"): Me => ({
 });
 
 export const users: User[] = [
-  { id: ADMIN_ID, full_name: "Meera Kapoor", role: "admin", active: true },
-  { id: SALES_ID, full_name: "Rohit Sharma", role: "sales", active: true },
+  { id: ADMIN_ID, email: "admin@example.test", full_name: "Meera Kapoor", role: "admin", takes_visits: false, active: true },
+  { id: SALES_ID, email: "sales@example.test", full_name: "Rohit Sharma", role: "sales", takes_visits: true, active: true },
 ];
 
 const at = (day: number, clock: string) =>
@@ -106,6 +107,16 @@ export const leads = (): Lead[] => [
   lead(4, { status: "new" }),
 ];
 
+export const image = (n: number, over: Partial<PropertyImage> = {}): PropertyImage => ({
+  id: id(9, n),
+  kind: "photo",
+  caption: null,
+  is_drawing: false,
+  width: 480,
+  height: 360,
+  ...over,
+});
+
 export const properties = (): Property[] =>
   [
     ["AH-101", "Green Valley Residency", "Sector 65", 3, 11_800_000, at(20, "12:00"), true, true],
@@ -126,6 +137,16 @@ export const properties = (): Property[] =>
     possession: n % 2 ? "June 2027" : "Ready to move",
     published: published as boolean,
     available: available as boolean,
+    amenities: ["Lift", "Power backup"],
+    purposes: ["live_in" as const, "investment" as const],
+    // The last one has no image; the first is a demo listing with drawings.
+    images:
+      n === 3
+        ? []
+        : n === 0
+          ? [image(1, { is_drawing: true }), image(2, { is_drawing: true, kind: "floor_plan" })]
+          : [image(n * 10, { caption: "Front view" })],
+    is_demo: n === 0,
   }));
 
 function visit(n: number, over: Partial<Visit>): Visit {

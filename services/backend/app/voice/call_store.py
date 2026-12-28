@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.agent.persona import CallContext
 from app.db import Database
-from app.domain import callbacks, calls, leads
+from app.domain import browser_calls, callbacks, calls, leads
 from app.domain.common import Actor, DomainError
 from app.domain.phones import normalize_phone
 from app.voice import exotel
@@ -47,6 +47,10 @@ class CallAlreadyEnded(Exception):
 
 class CallbackRefused(Exception):
     """The callback attempt cannot be used. The call must never be treated as inbound."""
+
+
+class BrowserCallRefused(Exception):
+    """The token of a call from the CRM cannot be used."""
 
 
 @dataclass(frozen=True)
@@ -125,6 +129,47 @@ async def open_call(
 
         context = await _context(connection, org_id, lead, now)
     return OpenedCall(org_id, call.id, lead_id, lead.id if lead else None, context)
+
+
+async def open_browser_call(
+    database: Database,
+    *,
+    token: str | None,
+    voice_provider: str,
+    voice_model: str,
+    now: datetime,
+) -> OpenedCall:
+    """A call from the CRM. The token, never a dialled number, picks the organisation and, if it
+    names a phone number, the lead. The token is used and the call created in one transaction."""
+    async with database.anonymous() as connection:
+        found = await browser_calls.find_token(connection, token) if token else None
+    if found is None:
+        raise BrowserCallRefused
+    org_id, token_id = found
+    async with database.tenant(org_id) as connection:
+        redeemed = await browser_calls.redeem(connection, org_id, token_id, now)
+        if redeemed is None:
+            raise BrowserCallRefused
+        lead = None
+        if redeemed.phone:
+            lead, _ = await leads.open_lead(
+                connection, org_id, Actor("ai"), redeemed.phone, "inbound_call"
+            )
+        lead_id = lead.id if lead else None
+        call = await calls.start_call(
+            connection,
+            org_id,
+            "browser",
+            f"browser-{token_id.hex}",
+            "inbound",
+            voice_provider,
+            voice_model,
+            lead_id=lead_id,
+            started_at=now,
+        )
+        await browser_calls.link_call(connection, org_id, token_id, call.id)
+        context = await _context(connection, org_id, lead, now)
+    return OpenedCall(org_id, call.id, lead_id, lead_id, context)
 
 
 async def _context(

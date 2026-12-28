@@ -1,13 +1,16 @@
 """Background work: uv run python -m app.worker.
 
-Writes the summary of each finished call, and places enquiry callbacks unless OUTBOUND_MODE is off.
+Writes the summary of each finished call, closes calls whose gateway was lost, and places enquiry
+callbacks unless OUTBOUND_MODE is off.
 The queues are tables. No transaction is open while the model or the phone company is working.
 """
 
 import asyncio
 import logging
+import wave
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -32,6 +35,9 @@ MAX_OUTAGE_WAIT_S = 30.0
 CALLBACK_IDLE_S = 2.0
 CALLBACK_LEASE_S = 60
 CALL_CHECK_S = 15
+LOST_CHECK_S = 60.0
+# How long after the longest possible call one still in progress has lost its gateway.
+LOST_GRACE = timedelta(minutes=5)
 
 
 class Worker:
@@ -209,6 +215,77 @@ class CallbackWorker:
         return True
 
 
+def _readable_recording(data_dir: str, relative: str) -> str | None:
+    """`relative` if that recording is on disk and whole.
+
+    The gateway holds the audio in memory and writes the file as a call ends, so there is one only
+    if it got that far, for example when the database could not be reached. A half-written file
+    is left unnamed.
+    """
+    path = Path(data_dir) / relative
+    try:
+        with wave.open(str(path), "rb") as audio:
+            size = audio.getnframes() * audio.getnchannels() * audio.getsampwidth()
+        return relative if 0 < size <= path.stat().st_size - 44 else None
+    except (OSError, EOFError, wave.Error):
+        return None
+
+
+class LostCalls:
+    """Closes calls left in progress by a gateway that stopped. Needs no OUTBOUND_MODE."""
+
+    def __init__(
+        self,
+        database: Database,
+        max_call_seconds: int,
+        data_dir: str,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._db = database
+        self._max_call = timedelta(seconds=max_call_seconds)
+        self._data_dir = data_dir
+        self._now = now
+        self._wait = wait
+
+    async def run(self) -> None:
+        """Until cancelled."""
+        outage = 0.0
+        while True:
+            try:
+                await self.run_once()
+            except Exception as error:
+                outage = min(outage * 2 or 1.0, MAX_OUTAGE_WAIT_S)
+                logger.error("lost calls: %s, waiting %.0f s", type(error).__name__, outage)
+                await self._wait(outage)
+                continue
+            outage = 0.0
+            await self._wait(LOST_CHECK_S)
+
+    async def run_once(self) -> int:
+        """How many calls it closed. One that fails is tried again next time."""
+        now = self._now()
+        async with self._db.anonymous() as connection:
+            lost = await calls.find_lost(connection, now - self._max_call - LOST_GRACE)
+        closed = 0
+        for org_id, call_id in lost:
+            try:
+                recording = await asyncio.to_thread(
+                    _readable_recording, self._data_dir, f"recordings/{org_id}/{call_id}.wav"
+                )
+                async with self._db.tenant(org_id) as connection:
+                    done = await calls.close_lost(
+                        connection, org_id, call_id, now, self._max_call, recording
+                    )
+                if done:
+                    closed += 1
+                    logger.warning("call %s: closed as lost", call_id)
+            except Exception as error:
+                logger.error("call %s: could not close (%s)", call_id, type(error).__name__)
+        return closed
+
+
 def _required(settings: Settings) -> tuple[str, str]:
     """(database URL, API key), or exits saying which is missing."""
     values = []
@@ -230,6 +307,8 @@ async def _serve(settings: Settings, url: str, key: str) -> None:
             summariser = OpenAISummarizer(http, key, settings.summary_model)
             async with asyncio.TaskGroup() as group:
                 group.create_task(Worker(database, summariser).run())
+                lost = LostCalls(database, settings.max_call_seconds, settings.data_dir)
+                group.create_task(lost.run())
                 if settings.outbound_mode != "off":
                     group.create_task(_callback_worker(settings, database, http).run())
     finally:

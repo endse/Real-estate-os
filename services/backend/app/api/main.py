@@ -12,13 +12,16 @@ from fastapi.responses import JSONResponse, Response
 
 from app.api import (
     auth,
+    browser_calls,
     callbacks,
     calls,
     dashboard,
     enquiries,
     followups,
     leads,
+    org_settings,
     properties,
+    property_images,
     visits,
 )
 from app.db import Database
@@ -32,12 +35,15 @@ ROUTERS: list[APIRouter] = [
     auth.router,
     leads.router,
     properties.router,
+    property_images.router,
     visits.router,
     calls.router,
     followups.router,
     dashboard.router,
     callbacks.router,
     enquiries.router,
+    org_settings.router,
+    browser_calls.router,
 ]
 
 # A page on another site can send a form here with the user's cookie, but cannot add this header.
@@ -56,7 +62,9 @@ STATUS_BY_CODE = {
     "idempotency_conflict": 409,
     "not_booked": 409,
     "not_open": 409,
+    "unavailable": 409,
     "do_not_contact": 409,
+    "too_many_images": 409,
     "too_large": 413,
 }
 
@@ -116,6 +124,9 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.state.settings = settings
     app.state.database = database
     app.state.login_throttle = auth.LoginThrottle()
+    app.state.password_throttle = auth.LoginThrottle(
+        message="Too many wrong passwords. Try again later."
+    )
     app.state.enquiry_limits = enquiries.EnquiryLimits()
     # What routes call "now". Tests replace it.
     app.state.clock = lambda: datetime.now(UTC)

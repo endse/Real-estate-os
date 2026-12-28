@@ -34,6 +34,8 @@ from app.voice.providers.base import ToolSpec
 logger = logging.getLogger(__name__)
 
 SLOT_LIMIT = 6
+DAY_SLOT_LIMIT = 50  # every open time of one day
+SLOT_DAYS = 3  # looked at when the caller has not named a day
 CALLBACK_DELAY = timedelta(hours=1)
 # A timeout or a lost connection may have struck before or after the booking was committed.
 NOT_CONFIRMED = {
@@ -72,7 +74,9 @@ class SaveArgs(ToolArgs):
 
 class SlotArgs(ToolArgs):
     property_id: str = Field(max_length=40)
-    day: str | None = Field(None, max_length=10, description="YYYY-MM-DD. Leave out for today.")
+    day: str | None = Field(
+        None, max_length=10, description="YYYY-MM-DD. Always send it if the caller named a day."
+    )
 
 
 class BookArgs(ToolArgs):
@@ -476,19 +480,30 @@ class CallTools:
         now = self._now()
         today = now.astimezone(await visits.org_timezone(connection, self._org)).date()
         try:
-            day = date.fromisoformat(args.day) if args.day else today
+            named = date.fromisoformat(args.day) if args.day else None
         except ValueError:
             raise DomainError("invalid_day", "Give the day as YYYY-MM-DD.") from None
 
-        async def open_from(first: date, days: int) -> list[dict]:
+        async def open_from(first: date, days: int, limit: int = SLOT_LIMIT) -> list[dict]:
             found = await visits.available_slots(
-                connection, self._org, now, first, days, state.lead_id, SLOT_LIMIT
+                connection, self._org, now, first, days, state.lead_id, limit
             )
             return _slots(found)
 
-        slots = await open_from(day, 1)
+        # Each answer says what was looked at. Without that the model takes a time that is not
+        # listed for one that is not free.
+        day = named or today
+        if named:
+            slots = await open_from(day, 1, DAY_SLOT_LIMIT)
+            note = "Every open time that day. Other days were not checked."
+        else:
+            slots = await open_from(day, SLOT_DAYS)
+            note = (
+                "Only some of the open times. If the caller wants another day or time, do not say"
+                " it is unavailable: call this again with that day."
+            )
         if slots:
-            return {"slots": slots}
+            return {"slots": slots, "note": note}
         result: dict[str, Any] = {"slots": [], "message": "No visit times are open that day."}
         later = await open_from(max(day + timedelta(days=1), today), visits.MAX_AHEAD.days)
         if later:

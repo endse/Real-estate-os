@@ -3,9 +3,12 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Button } from "@/components/ui/button";
+import { AccountMenu } from "@/components/account-menu";
+import { Mark } from "@/components/mark";
+import { NAV_ICONS } from "@/components/nav-icons";
 import { ErrorNote, Loading } from "@/components/ui/states";
 import { api, ApiError } from "@/lib/api";
+import { PRODUCT_NAME } from "@/lib/brand";
 import { MeContext } from "@/lib/session";
 import type { Me } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -17,7 +20,6 @@ const NAV = [
   ["/properties", "Properties"],
   ["/visits", "Visits"],
 ] as const;
-const ADMIN_NAV = [...NAV, ["/settings", "Settings"]] as const;
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const path = usePathname();
@@ -43,51 +45,85 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   const isAdmin = me.data.role === "admin";
+  const current = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
+  const page = (href: string) => (current(href) ? ("page" as const) : undefined);
+  const tabs = [...NAV, ...(isAdmin ? ([["/settings", "Settings"]] as const) : [])];
 
   return (
     <MeContext value={me.data}>
-      <a href="#main" className="sr-only focus:not-sr-only focus:block focus:bg-white focus:p-2">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-full focus:bg-sheet focus:px-4 focus:py-2"
+      >
         Skip to content
       </a>
-      <header className="border-b border-stone-300 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 px-3 sm:px-4">
-          <p className="min-w-0 flex-1 truncate py-2 font-semibold md:flex-none">
-            {me.data.org_name}
-          </p>
-          <div className="order-2 flex items-center gap-3 py-2 md:order-3 md:ml-auto">
-            <span className="hidden text-stone-600 sm:inline">{me.data.user.full_name}</span>
-            <Button disabled={logout.isPending} onClick={() => logout.mutate()}>
-              Sign out
-            </Button>
+
+      <header className="mx-auto flex max-w-[90rem] items-center gap-3 px-4 md:max-lg:gap-2 pt-[calc(env(safe-area-inset-top)+0.875rem)] md:px-6 md:pt-[1.125rem] lg:px-12">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 md:max-lg:gap-2 lg:gap-3.5">
+          <Mark className="size-[2.375rem] shrink-0" />
+          <div className="min-w-0 leading-tight">
+            <p className="truncate font-bold md:max-lg:hidden">{PRODUCT_NAME}</p>
+            <p className="truncate text-[0.8125rem] text-sub">{me.data.org_name}</p>
           </div>
-          <nav aria-label="Main" className="order-3 w-full md:order-2 md:w-auto">
-            <ul className="flex flex-wrap justify-between md:justify-start md:gap-1">
-              {(isAdmin ? ADMIN_NAV : NAV).map(([href, label]) => {
-                const current = href === "/" ? path === "/" : path.startsWith(href);
-                return (
-                  <li key={href}>
-                    <Link
-                      href={href}
-                      aria-current={current ? "page" : undefined}
-                      className={cn(
-                        "block border-b-2 px-1.5 py-2.5 font-medium md:px-3",
-                        // Six entries need less padding to stay on one line.
-                        isAdmin && "px-1 md:px-2 lg:px-3",
-                        current
-                          ? "border-accent text-accent"
-                          : "border-transparent text-stone-700 hover:text-stone-950",
-                      )}
-                    >
-                      {label}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
+        </div>
+        <nav aria-label="Main" className="hidden shrink-0 md:block">
+          <ul className="flex gap-0.5 rounded-full bg-sheet lg:gap-1 p-[0.3125rem] shadow-card">
+            {tabs.map(([href, label]) => (
+              <li key={href}>
+                <Link
+                  href={href}
+                  aria-current={page(href)}
+                  className={cn(
+                    "block whitespace-nowrap rounded-full px-2 py-2 font-semibold lg:px-[1.125rem]",
+                    current(href) ? "bg-ink text-sheet" : "hover:bg-blush",
+                  )}
+                >
+                  {label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div className="flex shrink-0 justify-end md:flex-1">
+          <AccountMenu
+            name={me.data.user.full_name}
+            isAdmin={isAdmin}
+            busy={logout.isPending}
+            onSignOut={() => logout.mutate()}
+          />
         </div>
       </header>
-      <main id="main" className="mx-auto max-w-6xl px-3 py-4 sm:px-4">
+
+      <nav
+        aria-label="Main"
+        data-tabbar
+        className="fixed inset-x-0 bottom-0 z-20 bg-sheet pb-[env(safe-area-inset-bottom)] shadow-[0_-6px_24px_#b0405022] md:hidden"
+      >
+        <ul className="grid grid-cols-5">
+          {NAV.map(([href, label]) => (
+            <li key={href} className="min-w-0">
+              <Link
+                href={href}
+                aria-current={page(href)}
+                className={cn(
+                  "flex h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold focus-visible:-outline-offset-4",
+                  current(href) ? "text-accent" : "text-sub",
+                )}
+              >
+                <span className={cn("rounded-full px-3 py-0.5", current(href) && "bg-coral-soft")}>
+                  {NAV_ICONS[href]}
+                </span>
+                {label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <main
+        id="main"
+        className="mx-auto max-w-[90rem] px-4 pb-[calc(var(--tabbar)+var(--actionbar)+1.5rem)] pt-4 md:px-6 md:pb-12 md:pt-6 lg:px-12"
+      >
         <ErrorNote error={logout.error} />
         {children}
       </main>

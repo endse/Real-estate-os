@@ -32,7 +32,7 @@ function goToLogin(): void {
 }
 
 interface Options {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   json?: unknown;
   form?: FormData;
   headers?: Record<string, string>;
