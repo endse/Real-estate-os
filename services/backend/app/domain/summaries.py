@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.domain import leads
 from app.domain.calls import Turn
 from app.domain.common import Actor, DomainError, NotFound, record_activity
+from app.domain.visits import org_timezone
 
 # What the voice session puts in calls.metrics when the model "heard" a silent line.
 IMAGINED_SPEECH = "caller words without any sound"
@@ -47,6 +49,37 @@ async def claim(
     )
     row = result.one_or_none()
     return None if row is None else (row.org_id, row.call_id, row.attempts)
+
+
+async def recorded(connection: AsyncConnection, org_id: UUID, call_id: UUID) -> list[str]:
+    """What the call left in the CRM, in plain words: visits first, then follow-ups."""
+    zone = await org_timezone(connection, org_id)
+    key = {"org": org_id, "call": call_id}
+
+    def when(moment: datetime) -> str:
+        local = moment.astimezone(zone)
+        half = "AM" if local.hour < 12 else "PM"
+        return f"{local:%A} {local.day} {local:%B}, {local.hour % 12 or 12}:{local:%M} {half}"
+
+    visits = await connection.execute(
+        text(
+            "SELECT p.name, v.starts_at, v.reference, v.status FROM visits v"
+            " JOIN properties p ON p.org_id = v.org_id AND p.id = v.property_id"
+            " WHERE v.org_id = :org AND v.call_id = :call ORDER BY v.starts_at"
+        ),
+        key,
+    )
+    followups = await connection.execute(
+        text(
+            "SELECT reason, due_at FROM followups"
+            " WHERE org_id = :org AND call_id = :call AND status = 'open' ORDER BY due_at"
+        ),
+        key,
+    )
+    return [
+        f"Site visit {row.status}: {row.name}, {when(row.starts_at)}, reference {row.reference}"
+        for row in visits
+    ] + [f"Follow-up for the team, due {when(row.due_at)}: {row.reason}" for row in followups]
 
 
 async def fail(

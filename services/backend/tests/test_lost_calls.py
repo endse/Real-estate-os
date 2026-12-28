@@ -250,4 +250,5 @@ async def test_the_worker_looks_for_lost_calls_with_callbacks_off(tmp_path, monk
     for kind in (worker.Worker, worker.LostCalls, worker.CallbackWorker):
         monkeypatch.setattr(kind, "run", run)
     await worker._serve(settings(tmp_path, outbound_mode="off"), APP_URL, "sk-test")
-    assert sorted(started) == ["LostCalls", "Worker"]
+    # CallbackWorker runs too: with calls off it only hands AI follow-ups back to people.
+    assert sorted(started) == ["CallbackWorker", "LostCalls", "Worker"]

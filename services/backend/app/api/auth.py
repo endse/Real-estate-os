@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.api.deps import SESSION_COOKIE, Admin, Db, SignedIn
 from app.db import Database
-from app.domain import auth
+from app.domain import auth, callback_settings
 from app.domain.common import Actor, DomainError
 
 router = APIRouter(prefix="/api")
@@ -105,18 +105,21 @@ class PasswordChange(_Body):
     new_password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
 
 
-async def _me(db: Database, user: auth.CurrentUser) -> dict:
+async def _me(db: Database, user: auth.CurrentUser, mode: str) -> dict:
     async with db.tenant(user.org_id) as connection:
         row = (
             await connection.execute(
                 text(
-                    "SELECT u.email, u.full_name, o.name, o.timezone FROM users u"
+                    "SELECT u.email, u.full_name, o.name, o.timezone, o.is_demo FROM users u"
                     " JOIN organizations o ON o.id = u.org_id WHERE u.id = :user"
                 ),
                 {"user": user.user_id},
             )
         ).one()
+        ai_calls = await callback_settings.ai_calls_on(connection, user.org_id, mode)
     return {
+        "ai_calls": ai_calls,
+        "demo": row.is_demo,
         "user": {"id": user.user_id, "email": row.email, "full_name": row.full_name},
         "role": user.role,
         "org_name": row.name,
@@ -143,7 +146,7 @@ async def login(body: LoginBody, request: Request, response: Response, db: Db) -
         httponly=True,
         samesite="lax",
     )
-    return await _me(db, user)
+    return await _me(db, user, settings.outbound_mode)
 
 
 @router.post("/auth/logout", status_code=204)
@@ -161,8 +164,8 @@ async def logout(request: Request, response: Response, db: Db) -> None:
 
 
 @router.get("/auth/me")
-async def me(user: SignedIn, db: Db) -> dict:
-    return await _me(db, user)
+async def me(request: Request, user: SignedIn, db: Db) -> dict:
+    return await _me(db, user, request.app.state.settings.outbound_mode)
 
 
 @router.post("/auth/password", status_code=204)

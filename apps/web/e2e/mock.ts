@@ -1,5 +1,5 @@
 import { expect, type Page, type Route, test as base } from "@playwright/test";
-import type { Callback, Dashboard, LiveCall, OrgSettings } from "../src/lib/types";
+import type { Callback, Dashboard, DemoGuide, LiveCall, OrgSettings } from "../src/lib/types";
 import * as fx from "./fixtures";
 
 export interface Seen {
@@ -12,7 +12,18 @@ export interface Seen {
 
 export class MockApi {
   role: "admin" | "sales" = "admin";
+  /** Whether AI calls can be chosen. */
+  aiCalls = true;
+  /** The next follow-up create, change or completion is refused with this. */
+  followupError: { status: number; code: string; message: string } | null = null;
   signedIn = true;
+  /** A demo company: the guide and its links are shown. */
+  demo = false;
+  demoGuide: DemoGuide = { enquiry_key: fx.FORM_KEY, call_id: fx.id(5, 90) };
+  /** The guide answers with this instead. */
+  demoGuideError: { status: number; code: string; message: string } | null = null;
+  /** The guide's answer waits for this. */
+  demoGuideHold: Promise<void> | null = null;
   /** False behaves like a server without the dashboard. */
   dashboard = true;
   leads = fx.leads();
@@ -80,6 +91,7 @@ export class MockApi {
     const headers = request.headers();
     this.seen.push({ method, path, search: url.searchParams, headers, body: request.postData() });
     const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+    const me = () => ({ ...fx.me(this.role), ai_calls: this.aiCalls, demo: this.demo });
     const fail = (status: number, code: string, message: string) =>
       json({ error: { code, message } }, status);
     const body = () => request.postDataJSON();
@@ -103,10 +115,10 @@ export class MockApi {
         return fail(401, "bad_credentials", "Wrong email or password.");
       }
       this.signedIn = true;
-      return json(fx.me(this.role));
+      return json(me());
     }
     if (!this.signedIn) return fail(401, "bad_credentials", "Please sign in.");
-    if (path === "/auth/me") return json(fx.me(this.role));
+    if (path === "/auth/me") return json(me());
     if (path === "/auth/logout") {
       this.signedIn = false;
       return route.fulfill({ status: 204 });
@@ -140,6 +152,12 @@ export class MockApi {
       if (!admin()) return forbidden();
       if (method === "PATCH") Object.assign(this.orgSettings, body());
       return json(this.orgSettings);
+    }
+    if (path === "/demo-guide") {
+      await this.demoGuideHold;
+      const error = this.demoGuideError;
+      if (error) return fail(error.status, error.code, error.message);
+      return this.demo ? json(this.demoGuide) : fail(404, "not_found", "Not found.");
     }
     if (path === "/calls/live") {
       return this.liveFails ? fail(500, "internal", "Something went wrong.") : json({ items: this.live });
@@ -205,9 +223,22 @@ export class MockApi {
       });
     }
     if (area === "followups") {
+      const error = method === "GET" ? null : this.followupError;
+      if (error) {
+        this.followupError = null;
+        return fail(error.status, error.code, error.message);
+      }
       if (second === "complete") {
         this.followups = this.followups.filter((f) => f.id !== first);
         return json({});
+      }
+      if (method === "PATCH") {
+        const followup = this.followups.find((f) => f.id === first)!;
+        const { handler, reason, due_at } = body();
+        Object.assign(followup, handler && { handler }, reason && { reason }, due_at && { due_at });
+        if (due_at) followup.overdue = false;
+        if (handler === "person") followup.ai_call = null;
+        return json(followup);
       }
       return method === "POST" ? json({}, 201) : json({ items: this.followups });
     }

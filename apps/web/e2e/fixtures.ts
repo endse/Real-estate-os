@@ -30,6 +30,8 @@ export const me = (role: "admin" | "sales"): Me => ({
   role,
   org_name: "Aravalli Homes",
   timezone: "Asia/Kolkata",
+  ai_calls: true,
+  demo: false,
 });
 
 export const users: User[] = [
@@ -187,6 +189,8 @@ export const followups = (): Followup[] => [
     due_at: at(27, "18:00"),
     status: "open",
     overdue: true,
+    handler: "person",
+    ai_call: null,
     customer_name: "Anita Verma",
     customer_phone: "+919800000101",
   },
@@ -199,6 +203,8 @@ export const followups = (): Followup[] => [
     due_at: at(29, "10:00"),
     status: "open",
     overdue: false,
+    handler: "person",
+    ai_call: null,
     customer_name: "प्रिया सिंह",
     customer_phone: "+919800000103",
   },
@@ -238,6 +244,7 @@ export const calls = (): CallDetail[] => [
     started_at: at(27, "18:32"),
     ended_at: at(27, "18:39"),
     has_recording: true,
+    sample: false,
     customer_name: "Anita Verma",
     customer_phone: "+919800000101",
     metrics: { errors: [] },
@@ -253,6 +260,7 @@ export const calls = (): CallDetail[] => [
     started_at: at(27, "12:05"),
     ended_at: at(27, "12:07"),
     has_recording: false,
+    sample: false,
     customer_name: "प्रिया सिंह",
     customer_phone: "+919800000103",
     metrics: { errors: ["caller words without any sound"] },
@@ -268,6 +276,7 @@ export const calls = (): CallDetail[] => [
     started_at: at(26, "16:20"),
     ended_at: at(26, "16:21"),
     has_recording: false,
+    sample: false,
     customer_name: "Sanjay Malhotra",
     customer_phone: "+919800000102",
     metrics: null,
@@ -324,7 +333,21 @@ export const callback = (over: Partial<Callback> = {}): Callback => ({
   status: "queued",
   reason: null,
   enquired_at: at(28, "09:30"),
+  followup_id: null,
+  purpose: null,
   next_attempt_at: at(29, "10:00"),
   attempts: [{ status: "no_answer", started_at: at(28, "09:45"), call_id: id(5, 1) }],
   ...over,
+});
+
+/** A call written for a demo company: finished, summarised, never recorded. */
+export const sampleCall = (): CallDetail => ({
+  ...calls()[0],
+  id: id(5, 90),
+  has_recording: false,
+  sample: true,
+  metrics: null,
+  telephony_provider: "sample",
+  voice_provider: "sample",
+  voice_model: "sample",
 });

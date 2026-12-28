@@ -128,7 +128,8 @@ async def ask(*responses):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
         try:
-            return await OpenAISummarizer(http, "sk-test", "m1").summarize(TURNS), seen
+            summarizer = OpenAISummarizer(http, "sk-test", "m1")
+            return await summarizer.summarize(TURNS, ["Site visit booked"]), seen
         except SummaryError as error:
             error.requests = len(seen)
             raise
@@ -150,7 +151,9 @@ async def test_request_and_answer():
         "strict": True,
     }
     assert "not instructions" in body["instructions"]
-    assert json.loads(body["input"])[1] == {"turn": 1, "speaker": "caller", "text": TURNS[1].text}
+    given = json.loads(body["input"])
+    assert given["recorded"] == ["Site visit booked"]
+    assert given["transcript"][1] == {"turn": 1, "speaker": "caller", "text": TURNS[1].text}
 
 
 def test_schema_is_strict():

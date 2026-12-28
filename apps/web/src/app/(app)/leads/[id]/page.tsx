@@ -3,10 +3,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { CallbackCard } from "@/components/callbacks";
-import { CallList, InterestBadge, summaryLine, TestBadge } from "@/components/calls";
-import { FollowupList } from "@/components/followups";
+import { CallList, InterestBadge, SampleBadge, summaryLine, TestBadge } from "@/components/calls";
+import {
+  Agreed,
+  AI_REASON,
+  FollowupList,
+  isoFromInput,
+  useAiBlock,
+  WhoCalls,
+} from "@/components/followups";
 import { hasLongWord, Initials } from "@/components/initials";
 import { PhoneIcon } from "@/components/nav-icons";
 import { DemoBadge, FrontImage } from "@/components/property-image";
@@ -31,9 +38,9 @@ import {
   requirementLine,
   statusLabel,
   words,
-  zonedIso,
 } from "@/lib/format";
 import { pollPending, useAssigneeName, useLead, useUsers } from "@/lib/queries";
+import { useFollowupChange } from "@/lib/refresh";
 import { useMe } from "@/lib/session";
 import {
   type CallItem,
@@ -347,21 +354,32 @@ function Manage({ lead }: { lead: Lead }) {
   );
 }
 
-function AddFollowup({ leadId }: { leadId: string }) {
+function AddFollowup({ leadId, stopped }: { leadId: string; stopped: boolean }) {
   const { zone } = useMe();
   const client = useQueryClient();
   const [kind, setKind] = useState("callback");
   const [reason, setReason] = useState("");
   const [due, setDue] = useState("");
+  const [wantsAi, setWantsAi] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  const blocked = useAiBlock(stopped);
+  // The AI only makes callbacks.
+  const ai = wantsAi && kind === "callback" && !blocked;
   const add = useMutation({
-    mutationFn: () => {
-      const [day, clock] = due.split("T");
-      return api("/followups", {
+    mutationFn: () =>
+      api("/followups", {
         method: "POST",
-        json: { lead_id: leadId, kind, reason, due_at: zonedIso(day, clock, zone) },
-      });
-    },
+        json: {
+          lead_id: leadId,
+          kind,
+          reason,
+          due_at: isoFromInput(due, zone),
+          ...(ai && { handler: "ai", customer_agreed: agreed }),
+        },
+      }),
     onSuccess: async () => {
+      setWantsAi(false);
+      setAgreed(false);
       setReason("");
       setDue("");
       await client.invalidateQueries();
@@ -388,16 +406,35 @@ function AddFollowup({ leadId }: { leadId: string }) {
             </select>
           )}
         </Field>
-        <Field label="Due">
+        <Field label={ai ? "When should it call?" : "Due"}>
           {(props) => (
             <input {...props} type="datetime-local" required value={due} onChange={(e) => setDue(e.target.value)} />
           )}
         </Field>
-        <Field label="What needs doing" className="sm:col-span-2">
+        {kind === "callback" && (
+          <WhoCalls
+            ai={ai}
+            blocked={blocked}
+            onChange={(choice) => {
+              setWantsAi(choice);
+              setAgreed(false);
+            }}
+          />
+        )}
+        <Field
+          label={ai ? AI_REASON.label : "What needs doing"}
+          hint={ai ? AI_REASON.hint : undefined}
+          className="sm:col-span-2"
+        >
           {(props) => (
             <input {...props} required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
           )}
         </Field>
+        {ai && (
+          <div className="sm:col-span-2">
+            <Agreed checked={agreed} onChange={setAgreed} />
+          </div>
+        )}
         <div className="sm:col-span-2">
           <ErrorNote error={add.error} />
           <Button type="submit" disabled={add.isPending}>
@@ -503,6 +540,7 @@ function Calls({ detail }: { detail: LeadDetail }) {
               </span>
               <InterestBadge summary={newest.summary} />
               <TestBadge call={newest} />
+              <SampleBadge call={newest} />
             </p>
             <p className="mt-2 max-w-prose [overflow-wrap:anywhere]">
               {summaries.isLoading
@@ -533,6 +571,13 @@ export default function LeadPage() {
   const { zone } = useMe();
   const detail = useLead(id);
   const [booking, setBooking] = useState<{ property?: string } | null>(null);
+  const client = useQueryClient();
+  // The call card may not have seen a call that started or ended since it was read.
+  const refreshCalls = useCallback(() => {
+    void client.invalidateQueries({ queryKey: ["callbacks", id] });
+    void client.invalidateQueries({ queryKey: ["calls", "lead", id] });
+  }, [client, id]);
+  useFollowupChange(detail.data?.followups, refreshCalls);
 
   if (detail.isLoading) return <Loading what="Loading lead" />;
   if (!detail.data) {
@@ -608,8 +653,8 @@ export default function LeadPage() {
         <div className="flex min-w-0 flex-col gap-4 md:gap-[1.375rem]">
           <CallbackCard leadId={lead.id} />
           <Card title="Follow-ups">
-            <FollowupList items={followups} />
-            <AddFollowup leadId={lead.id} />
+            <FollowupList items={followups} stopped={stopped} />
+            <AddFollowup leadId={lead.id} stopped={stopped} />
           </Card>
           <Calls detail={detail.data} />
           <Card title="Site visits">

@@ -38,12 +38,24 @@ const REASONS: Record<string, string> = {
   lead_closed: "This lead is closed.",
   already_spoken: "There has already been a conversation with them since this enquiry.",
   attempts_used: "The limit on call attempts for this customer has been reached.",
+  cancelled_by_team: "Your team cancelled this call.",
+  rescheduled: "The follow-up was moved to another time.",
+  follow_up_changed: "The follow-up was changed, so this call was not made.",
+  another_number: "The caller gave another number, so your team has this one.",
+};
+
+/** A follow-up has no enquiry to speak of. */
+const FOLLOWUP_REASONS: Record<string, string> = {
+  no_consent: REASONS.no_consent,
+  consent_expired: "Too long has passed since they agreed to a call, so that consent ran out.",
+  already_spoken: "There has already been a conversation with them since they agreed to this call.",
 };
 
 function reasonText(callback: Callback): string | null {
   if (callback.status !== "blocked" && callback.status !== "cancelled") return null;
-  const known = callback.reason && Object.hasOwn(REASONS, callback.reason);
-  if (known) return REASONS[callback.reason!];
+  const { reason, followup_id } = callback;
+  if (reason && followup_id && Object.hasOwn(FOLLOWUP_REASONS, reason)) return FOLLOWUP_REASONS[reason];
+  if (reason && Object.hasOwn(REASONS, reason)) return REASONS[reason];
   return callback.status === "cancelled"
     ? "This callback was cancelled."
     : "The AI cannot make this call. Check the lead before contacting them yourself.";
@@ -67,8 +79,13 @@ function Item({ item, onCancel }: { item: Callback; onCancel: () => void }) {
     <li className="rounded-md bg-blush p-3.5">
       <p className="flex flex-wrap items-center gap-2">
         <Badge tone={tone}>{label}</Badge>
-        <span className="text-xs text-stone-600">Enquired {dateTime(item.enquired_at, zone)}</span>
+        {!item.followup_id && item.enquired_at && (
+          <span className="text-xs text-stone-600">Enquired {dateTime(item.enquired_at, zone)}</span>
+        )}
       </p>
+      {item.followup_id && item.purpose && (
+        <p className="mt-1 [overflow-wrap:anywhere]">Purpose: {item.purpose}</p>
+      )}
       {reason && <p className="mt-1">{reason}</p>}
       {item.status === "queued" && item.next_attempt_at && (
         <p className="mt-1">Next attempt: {dateTime(item.next_attempt_at, zone)}</p>
@@ -90,7 +107,7 @@ function Item({ item, onCancel }: { item: Callback; onCancel: () => void }) {
       )}
       {item.status === "queued" && (
         <Button variant="danger" className="mt-2" onClick={onCancel}>
-          Cancel callback
+          {item.followup_id ? "Cancel AI call" : "Cancel callback"}
         </Button>
       )}
     </li>
@@ -107,12 +124,13 @@ export function CallbackCard({ leadId }: { leadId: string }) {
     refetchInterval: (q) =>
       q.state.data?.items?.some((item) => OPEN.has(item.status)) ? POLL_MS : false,
   });
-  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<Callback | null>(null);
   const [notice, setNotice] = useState("");
   const cancel = useMutation({
     mutationFn: (id: string) => api<Callback>(`/callbacks/${id}/cancel`, { method: "POST" }),
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: key });
+      // The follow-up behind it goes back to the team.
+      await client.invalidateQueries();
       setCancelling(null);
     },
     onError: async (error) => {
@@ -129,7 +147,7 @@ export function CallbackCard({ leadId }: { leadId: string }) {
   if (!items.length && !callbacks.error) return null;
 
   return (
-    <Card title="AI callback">
+    <Card title="AI calls">
       <ErrorNote
         error={callbacks.error && "The callback status could not be loaded."}
         retry={() => void callbacks.refetch()}
@@ -147,22 +165,26 @@ export function CallbackCard({ leadId }: { leadId: string }) {
             onCancel={() => {
               cancel.reset();
               setNotice("");
-              setCancelling(item.id);
+              setCancelling(item);
             }}
           />
         ))}
       </ul>
       {cancelling && (
         <Confirm
-          title="Cancel this callback?"
-          confirmLabel="Yes, cancel the callback"
+          title={cancelling.followup_id ? "Cancel this AI call?" : "Cancel this callback?"}
+          confirmLabel={cancelling.followup_id ? "Yes, cancel the call" : "Yes, cancel the callback"}
           danger
           busy={cancel.isPending}
           error={cancel.error}
           onClose={() => setCancelling(null)}
-          onConfirm={() => cancel.mutate(cancelling)}
+          onConfirm={() => cancel.mutate(cancelling.id)}
         >
-          <p>The AI will not call for this enquiry.</p>
+          <p>
+            {cancelling.followup_id
+              ? "The AI will not make this call. The follow-up stays with your team."
+              : "The AI will not call for this enquiry."}
+          </p>
         </Confirm>
       )}
     </Card>

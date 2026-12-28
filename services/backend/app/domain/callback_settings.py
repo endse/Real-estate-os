@@ -66,6 +66,14 @@ async def read(connection: AsyncConnection, org_id: UUID, *, lock: bool = False)
     return OrgSettings(**{**row._mapping, "weekdays": tuple(row.weekdays)})
 
 
+async def ai_calls_on(connection: AsyncConnection, org_id: UUID, mode: str) -> bool:
+    """Whether follow-ups can be given to the AI: server mode, organisation switch, caller ID."""
+    if mode not in ("dev", "test", "live"):
+        return False
+    stored = await read(connection, org_id)
+    return stored.enabled and stored.caller_id is not None
+
+
 async def valid_approval(
     connection: AsyncConnection, org_id: UUID, caller_id: str | None, mode: str, now: datetime
 ) -> Approval | None:

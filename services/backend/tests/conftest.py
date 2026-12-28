@@ -65,16 +65,21 @@ def make_org(owner: AsyncEngine) -> Callable[[], Awaitable[Org]]:
 
     async def create() -> Org:
         tag = secrets.token_hex(6)
-        line = "+9180" + "".join(secrets.choice("0123456789") for _ in range(8))
         async with owner.begin() as connection:
             org_id = await connection.scalar(
                 text("INSERT INTO organizations (name, slug) VALUES (:n, :s) RETURNING id"),
                 {"n": f"Org {tag}", "s": f"org-{tag}"},
             )
-            await connection.execute(
-                text("INSERT INTO phone_lines (e164, org_id) VALUES (:line, :org)"),
-                {"line": line, "org": org_id},
-            )
+            # Earlier runs leave their lines behind, so a random one may be taken.
+            line = None
+            while line is None:
+                line = await connection.scalar(
+                    text(
+                        "INSERT INTO phone_lines (e164, org_id) VALUES (:line, :org)"
+                        " ON CONFLICT DO NOTHING RETURNING e164"
+                    ),
+                    {"line": f"+9180{secrets.randbelow(10**8):08d}", "org": org_id},
+                )
             ids = {}
             for role in ("admin", "sales"):
                 ids[role] = await connection.scalar(

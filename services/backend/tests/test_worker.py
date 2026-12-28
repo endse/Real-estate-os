@@ -7,7 +7,9 @@ import logging
 import httpx
 import pytest
 from fakes import rows
-from summary_helpers import TURNS, answer, job, make_call, queue_first
+from sqlalchemy import text
+from summary_helpers import NOW, TURNS, answer, job, make_call, queue_first
+from test_visits import add_property, at, book
 
 from app import worker
 from app.domain import leads, summaries
@@ -24,9 +26,11 @@ class Fake:
     def __init__(self, *outcomes) -> None:
         self.outcomes = list(outcomes)
         self.asked = 0
+        self.recorded = None
 
-    async def summarize(self, turns):
+    async def summarize(self, turns, recorded=()):
         self.asked += 1
+        self.recorded = list(recorded)
         outcome = self.outcomes.pop(0) if self.outcomes else answer()
         if isinstance(outcome, BaseException):
             raise outcome
@@ -175,7 +179,7 @@ async def test_unexpected_error_is_retried(db, make_org, owner):
 
 async def test_a_hanging_vendor_times_out(db, make_org, owner, monkeypatch):
     class Hangs(Fake):
-        async def summarize(self, turns):
+        async def summarize(self, turns, recorded=()):
             await asyncio.Event().wait()
 
     monkeypatch.setattr(worker, "VENDOR_LIMIT_S", 0.01)
@@ -212,14 +216,14 @@ async def test_no_transaction_is_open_while_the_model_works(db, make_org, owner)
     call_id, _ = await make_call(db, org)
 
     class Looks(Fake):
-        async def summarize(self, turns):
+        async def summarize(self, turns, recorded=()):
             # Fails at once if the worker still holds the row.
             await rows(
                 owner,
                 "SELECT 1 FROM call_summaries WHERE call_id = :c FOR UPDATE NOWAIT",
                 c=call_id,
             )
-            return await super().summarize(turns)
+            return await super().summarize(turns, recorded)
 
     await run_job(db, owner, call_id, Looks())
     assert (await job(owner, call_id)).status == "done"
@@ -358,3 +362,27 @@ def test_startup_needs_its_settings(values, missing, monkeypatch):
     with pytest.raises(SystemExit, match=missing):
         worker._required(Settings(_env_file=None, **values))
     assert Settings(_env_file=None).summary_model == "gpt-6-luna"
+
+
+async def test_the_summary_is_told_what_this_call_booked(db, make_org, owner):
+    org = await make_org()
+    home = await add_property(owner, org)
+    call_id, lead_id = await make_call(db, org)
+    other_id, _ = await make_call(db, org)
+    visit = await book(db, org, lead_id, home, at(16), now=NOW, actor=Actor("ai", call_id=call_id))
+    async with db.tenant(org.id) as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO followups (org_id, lead_id, call_id, kind, reason, due_at)"
+                " VALUES (:o, :l, :c, 'callback', 'Asked for the price list', :d)"
+            ),
+            {"o": org.id, "l": lead_id, "c": call_id, "d": at(9, 30)},
+        )
+    fake = Fake()
+    await run_job(db, owner, call_id, fake)
+    assert fake.recorded == [
+        f"Site visit booked: Green Acres, Tuesday 8 January, 4:00 PM, reference {visit.reference}",
+        "Follow-up for the team, due Tuesday 8 January, 9:30 AM: Asked for the price list",
+    ]
+    await run_job(db, owner, other_id, fake)
+    assert fake.recorded == []

@@ -153,7 +153,17 @@ async def test_lead_callbacks_and_cancel(owner, side, make_side, public):  # noq
     ((row),) = await stored(owner, side.org)
     listed = await side.sales.get(f"/api/leads/{row.lead_id}/callbacks")
     (item,) = listed.json()["items"]
-    assert set(item) == {"id", "status", "reason", "enquired_at", "next_attempt_at", "attempts"}
+    assert set(item) == {
+        "id",
+        "status",
+        "reason",
+        "enquired_at",
+        "next_attempt_at",
+        "attempts",
+        "followup_id",
+        "purpose",
+    }
+    assert (item["followup_id"], item["purpose"]) == (None, None)
     assert (item["status"], item["attempts"]) == ("queued", [])
     assert item["next_attempt_at"] == "2027-03-01T10:00:00+05:30"
 

@@ -24,6 +24,9 @@ export function InterestBadge({ summary }: { summary: Summary | null | undefined
 export const TestBadge = ({ call }: { call: { is_test?: boolean } }) =>
   call.is_test ? <Badge>Test</Badge> : null;
 
+export const SampleBadge = ({ call }: { call: { sample?: boolean } }) =>
+  call.sample ? <Badge>Sample</Badge> : null;
+
 export function summaryLine(summary: Summary | null | undefined): string {
   if (!summary) return "No summary";
   if (summary.status === "pending") return "Summary is being written…";
@@ -62,6 +65,7 @@ export function CallTiles({ calls, zone, today }: { calls: CallItem[]; zone: str
               <div className="flex shrink-0 flex-col items-end gap-1">
                 <InterestBadge summary={call.summary} />
                 <TestBadge call={call} />
+                <SampleBadge call={call} />
               </div>
             </div>
             <p className="mt-2.5 line-clamp-3 [overflow-wrap:anywhere]">{summaryLine(call.summary)}</p>
@@ -93,6 +97,7 @@ export function CallList({ calls, zone }: { calls: CallItem[]; zone: string }) {
           <span className="flex flex-wrap gap-1">
             <InterestBadge summary={call.summary} />
             <TestBadge call={call} />
+            <SampleBadge call={call} />
           </span>
           <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere] text-stone-700">
             {summaryLine(call.summary)}
@@ -166,6 +171,7 @@ function CallRow({ call, zone }: { call: CallItem; zone: string }) {
       <div className="flex flex-col items-end gap-1">
         <InterestBadge summary={call.summary} />
         <TestBadge call={call} />
+        <SampleBadge call={call} />
       </div>
     </li>
   );

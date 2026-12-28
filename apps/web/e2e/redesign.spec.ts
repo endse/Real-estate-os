@@ -376,6 +376,15 @@ for (const width of [320, 375, 768, 1024, 1280, 1440]) {
     mock.followups[0].reason = HINDI;
     mock.followups[1].due_at = at("12:00");
     mock.followups[1].customer_name = HINDI;
+    // AI rows carry the most: a long status, a call link and three buttons.
+    mock.followups.push({
+      ...mock.followups[0],
+      id: id(7, 9),
+      handler: "ai",
+      overdue: false,
+      due_at: "2026-12-30T17:00:00+05:30",
+      ai_call: { callback_id: id(8, 9), status: "queued", reason: null, next_attempt_at: null, attempts: 1, call_id: id(5, 1) },
+    });
     mock.calls[0].customer_name = LONG;
     mock.calls[0].started_at = at("10:00");
     visitAt(mock, 1, "14:00", "15:00", id(2, 1));

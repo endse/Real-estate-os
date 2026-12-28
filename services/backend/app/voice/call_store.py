@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -14,9 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.agent.persona import CallContext
 from app.db import Database
-from app.domain import browser_calls, callbacks, calls, leads
+from app.domain import browser_calls, callbacks, calls, leads, visits
 from app.domain.common import Actor, DomainError
 from app.domain.phones import normalize_phone
+from app.tools.call_tools import spoken_time
 from app.voice import exotel
 
 FINISH_TRIES = 3
@@ -192,6 +193,35 @@ async def _context(
     return CallContext(org.agent_name, org.name, local, known, outbound)
 
 
+async def _followup_context(
+    connection: AsyncConnection, org_id: UUID, callback: callbacks.Locked, context: CallContext
+) -> CallContext:
+    """Why we are ringing, and the visits they have coming up."""
+    purpose = await connection.scalar(
+        text("SELECT reason FROM followups WHERE org_id = :org AND id = :id"),
+        {"org": org_id, "id": callback.followup_id},
+    )
+    result = await connection.execute(
+        text(
+            "SELECT p.name, v.starts_at, v.reference FROM visits v"
+            " JOIN properties p ON p.id = v.property_id"
+            " WHERE v.org_id = :org AND v.lead_id = :lead AND v.status = 'booked'"
+            " AND v.starts_at > :now ORDER BY v.starts_at, v.id LIMIT 5"
+        ),
+        {"org": org_id, "lead": callback.lead_id, "now": context.now},
+    )
+    zone = await visits.org_timezone(connection, org_id)
+    booked = [
+        {
+            "property": row.name,
+            "time": spoken_time(row.starts_at.astimezone(zone)),
+            "reference": row.reference,
+        }
+        for row in result
+    ]
+    return replace(context, purpose=purpose, visits=booked)
+
+
 async def open_callback_call(
     database: Database,
     start: exotel.Start,
@@ -245,6 +275,8 @@ async def open_callback_call(
         await callbacks.link_call(connection, org_id, attempt_id, call.id, sid)
         lead = await leads.get_lead(connection, org_id, callback.lead_id)
         context = await _context(connection, org_id, lead, now, outbound=True)
+        if callback.followup_id:
+            context = await _followup_context(connection, org_id, callback, context)
     return OpenedCall(org_id, call.id, lead.id, lead.id, context)
 
 

@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from "react";
 import { dayOf, dueLabel, FOLLOWUP_KINDS, minuteOfDay, requirementLine, time } from "@/lib/format";
 import { type Contact, useContacts } from "@/lib/queries";
 import { place } from "@/lib/place";
+import { aiActive, nextTime } from "@/lib/refresh";
 import type { CallItem, Followup, Visit } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useComplete } from "./followups";
@@ -23,15 +24,19 @@ export type DayItem = { at: number; leadId: string } & (
 /** Who is late, and what is still to come today. */
 export function planDay(followups: Followup[], visits: Visit[], now: number, zone: string) {
   const today = dayOf(new Date(now), zone);
-  // One that fell due after the list was read is late too.
-  const isLate = (f: Followup) => f.overdue || Date.parse(f.due_at) < now;
+  // One that fell due after the list was read is late too. An AI call is not the team's to
+  // make, unless its day has passed and no call ever started.
+  const isLate = (f: Followup) => {
+    if (f.handler !== "ai") return f.overdue || Date.parse(f.due_at) < now;
+    return f.overdue && !aiActive(f) && dayOf(f.due_at, zone) < today;
+  };
   const overdue = followups
     .filter(isLate)
     .sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
   const items: DayItem[] = [
     ...followups
-      .filter((f) => !isLate(f) && dayOf(f.due_at, zone) === today)
-      .map((f) => ({ at: Date.parse(f.due_at), leadId: f.lead_id, followup: f })),
+      .filter((f) => !isLate(f) && dayOf(nextTime(f), zone) === today)
+      .map((f) => ({ at: Date.parse(nextTime(f)), leadId: f.lead_id, followup: f })),
     ...visits
       .filter(
         (v) =>
@@ -45,11 +50,17 @@ export function planDay(followups: Followup[], visits: Visit[], now: number, zon
 }
 
 const idOf = (item: DayItem) => (item.visit ? item.visit.id : item.followup.id);
-const isoOf = (item: DayItem) => (item.visit ? item.visit.starts_at : item.followup.due_at);
+const isoOf = (item: DayItem) => (item.visit ? item.visit.starts_at : nextTime(item.followup));
+function followupKind(item: Followup): string {
+  if (item.handler !== "ai") return FOLLOWUP_KINDS[item.kind];
+  if (item.ai_call?.status === "dialing") return "AI calling now";
+  if (item.ai_call?.status === "in_call") return "On the call now";
+  return "AI calls";
+}
 const kindOf = (item: DayItem, now: number) =>
   item.visit
     ? `Site visit${item.at <= now ? ", started" : ""}`
-    : FOLLOWUP_KINDS[item.followup.kind];
+    : followupKind(item.followup);
 const aboutOf = (item: DayItem) => (item.visit ? item.visit.property_name : item.followup.reason);
 
 const knownName = (item: DayItem, contact: Contact | undefined) =>
@@ -73,7 +84,7 @@ function Action({
 }) {
   const whose = <span className="sr-only">: {name}</span>;
   const href = `/leads/${item.leadId}`;
-  if (!item.visit && contact?.allowed) {
+  if (item.followup && item.followup.handler !== "ai" && contact?.allowed) {
     return (
       <a
         href={`tel:${contact.lead!.phone_e164}`}
@@ -138,8 +149,11 @@ function LateCard({
         </div>
       </div>
       <p className="[overflow-wrap:anywhere]">{item.reason}</p>
+      {item.handler === "ai" && (
+        <p className="text-[0.8125rem] font-semibold">Set for the AI agent. No call has started.</p>
+      )}
       <div className="mt-auto grid gap-2 pt-1">
-        {contact?.allowed ? (
+        {contact?.allowed && item.handler !== "ai" ? (
           <>
             <a
               href={`tel:${contact.lead!.phone_e164}`}

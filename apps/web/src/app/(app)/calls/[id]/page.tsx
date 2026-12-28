@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useRef, useState } from "react";
-import { InterestBadge, TestBadge } from "@/components/calls";
+import { InterestBadge, SampleBadge, TestBadge } from "@/components/calls";
 import { hasLongWord, Initials } from "@/components/initials";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -30,10 +30,12 @@ function Quote({ item, onJump }: { item: Evidence; onJump: (turn: number) => voi
 function SummaryCard({
   callId,
   summary,
+  sample,
   onJump,
 }: {
   callId: string;
   summary: Summary | null | undefined;
+  sample?: boolean;
   onJump: (turn: number) => void;
 }) {
   const { zone } = useMe();
@@ -108,8 +110,9 @@ function SummaryCard({
       </div>
       {summary.updated_at && (
         <p className="mt-3 text-xs text-stone-600">
-          Written by AI from the call, {dateTime(summary.updated_at, zone)}. Check the words before
-          you rely on them.
+          {sample
+            ? "Sample summary, written for this demo."
+            : `Written by AI from the call, ${dateTime(summary.updated_at, zone)}. Check the words before you rely on them.`}
         </p>
       )}
     </Card>
@@ -139,6 +142,7 @@ function Header({ call }: { call: CallDetail }) {
         <p className="mt-1.5 flex flex-wrap items-center gap-2">
           <InterestBadge summary={call.summary} />
           <TestBadge call={call} />
+          <SampleBadge call={call} />
           {call.status !== "completed" && (
             <Badge tone={call.status === "failed" ? "warn" : "neutral"}>{words(call.status)}</Badge>
           )}
@@ -204,6 +208,7 @@ function CallView({ call }: { call: CallDetail }) {
   const [audioFailed, setAudioFailed] = useState(false);
   const [marked, setMarked] = useState<number | null>(null);
   const customer = call.customer_name ?? "Caller";
+  const recorded = call.has_recording && !call.sample;
 
   function jump(turn: number) {
     setMarked(turn);
@@ -238,23 +243,27 @@ function CallView({ call }: { call: CallDetail }) {
       )}
       <div className="flex flex-col gap-4 md:gap-[1.375rem] lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
         <div className="min-w-0 lg:col-start-1">
-          <SummaryCard callId={call.id} summary={call.summary} onJump={jump} />
+          <SummaryCard callId={call.id} summary={call.summary} sample={call.sample} onJump={jump} />
         </div>
         {/* Within reach all the way down: a bar above the tabs on phones, else it stays in view. */}
         <section
           aria-label="Recording"
-          data-actionbar={call.has_recording || undefined}
+          data-actionbar={recorded || undefined}
           className={cn(
             "min-w-0 rounded-lg bg-sheet p-[1.125rem] shadow-card md:sticky md:top-2 md:z-10 lg:top-4 lg:col-start-2 lg:row-span-3 lg:row-start-1",
-            call.has_recording &&
+            recorded &&
               "max-md:fixed max-md:inset-x-0 max-md:bottom-(--tabbar) max-md:z-10 max-md:flex max-md:h-(--actionbar) max-md:items-center max-md:rounded-none max-md:border-b max-md:border-stone-200 max-md:px-4 max-md:py-0",
           )}
         >
-          <h2 className={cn("section-title mb-2", call.has_recording && "max-md:sr-only")}>
+          <h2 className={cn("section-title mb-2", recorded && "max-md:sr-only")}>
             Recording
           </h2>
-          {!call.has_recording ? (
-            <Empty>This call has no recording.</Empty>
+          {!recorded ? (
+            <Empty>
+              {call.sample
+                ? "Sample conversation, written for this demo. There is no recording."
+                : "This call has no recording."}
+            </Empty>
           ) : audioFailed ? (
             <ErrorNote error="The recording could not be played." />
           ) : playing ? (
@@ -285,7 +294,7 @@ function CallView({ call }: { call: CallDetail }) {
               </p>
             </div>
           )}
-          {call.has_recording && call.transcript.length > 0 && (
+          {recorded && call.transcript.length > 0 && (
             <p className="mt-3 text-[0.8125rem] text-sub max-md:hidden">
               Choose a time in the transcript to play from there.
             </p>
@@ -321,7 +330,7 @@ function CallView({ call }: { call: CallDetail }) {
                       {agent ? "AI agent" : customer}
                     </span>
                     {turn.start_ms !== null &&
-                      (call.has_recording ? (
+                      (recorded ? (
                         <button
                           type="button"
                           className="py-0.5 text-accent underline tabular-nums max-md:-my-2.5 max-md:min-h-11 max-md:min-w-11"
@@ -337,10 +346,10 @@ function CallView({ call }: { call: CallDetail }) {
                   <p
                     className={cn(
                       "text-base leading-relaxed [overflow-wrap:anywhere]",
-                      call.has_recording && turn.start_ms !== null && "cursor-pointer",
+                      recorded && turn.start_ms !== null && "cursor-pointer",
                     )}
                     // The time button does the same for keyboard users.
-                    onClick={() => turn.start_ms !== null && call.has_recording && seek(turn.start_ms)}
+                    onClick={() => turn.start_ms !== null && recorded && seek(turn.start_ms)}
                   >
                     {turn.text}
                   </p>

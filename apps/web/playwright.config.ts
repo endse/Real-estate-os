@@ -14,7 +14,7 @@ export default defineConfig({
     command: "node node_modules/next/dist/bin/next build && node node_modules/next/dist/bin/next start -p 3101",
     url: "http://127.0.0.1:3101/login",
     // Nothing listens here: a request the mock misses fails instead of reaching a real backend.
-    env: { API_URL: "http://127.0.0.1:9" },
+    env: { API_URL: "http://127.0.0.1:9", NEXT_DIST_DIR: ".next-e2e" },
     reuseExistingServer: false,
     timeout: 240_000,
   },

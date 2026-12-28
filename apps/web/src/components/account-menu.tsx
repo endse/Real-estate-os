@@ -7,15 +7,23 @@ import { initialsOf } from "./initials";
 import { PasswordDialog } from "./password-dialog";
 import { Button } from "./ui/button";
 
-/** The user's initials, opening their name, Sign out and, on phones, Settings for admins. */
+const ITEM =
+  "flex min-h-10 max-md:min-h-11 items-center rounded-full px-4 font-semibold hover:bg-blush aria-[current=page]:bg-ink aria-[current=page]:text-sheet";
+
+/**
+ * The user's initials, opening their name, Sign out, the demo guide in a demo company and, on
+ * phones, Settings for admins.
+ */
 export function AccountMenu({
   name,
   isAdmin,
+  demo,
   busy,
   onSignOut,
 }: {
   name: string;
   isAdmin: boolean;
+  demo: boolean;
   busy: boolean;
   onSignOut: () => void;
 }) {
@@ -67,11 +75,16 @@ export function AccountMenu({
           className="absolute right-0 top-12 z-30 flex w-56 flex-col items-stretch gap-2 rounded-md bg-sheet p-4 shadow-[0_2px_8px_#3b12331f,0_16px_40px_#3b123333]"
         >
           <p className="font-semibold [overflow-wrap:anywhere]">{name}</p>
+          {demo && (
+            <Link href="/guide" aria-current={path === "/guide" ? "page" : undefined} className={ITEM}>
+              Demo guide
+            </Link>
+          )}
           {isAdmin && (
             <Link
               href="/settings"
               aria-current={path.startsWith("/settings") ? "page" : undefined}
-              className="flex min-h-10 max-md:min-h-11 items-center rounded-full px-4 font-semibold hover:bg-blush aria-[current=page]:bg-ink aria-[current=page]:text-sheet md:hidden"
+              className={`${ITEM} md:hidden`}
             >
               Settings
             </Link>

@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import getpass
 import json
+import os
 import re
 import secrets
 import sys
@@ -22,8 +23,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db import Database
-from app.domain import auth, demo_listings, properties
+from app.domain import auth, demo_company, demo_listings, properties
 from app.domain.common import Actor, DomainError, NotFound, record_audit
+from app.domain.phones import mask_phone
 from app.settings import get_settings
 from app.voice.call_store import dialled_line
 
@@ -37,6 +39,7 @@ DEMO_NAME = "Demo Realty"
 DEMO_SLUG = "demo-realty"
 DEMO_AGENT = "Nira"
 DEMO_LINE = "+918000000000"
+LOGINS_FILE = "reviewer-logins.txt"
 # (email, full name, role, takes visits)
 DEMO_USERS = (
     ("demo-admin@demo.example", "Demo Admin", "admin", False),
@@ -237,6 +240,74 @@ async def add_demo_properties(db: Database, args: argparse.Namespace, stdin: Tex
     return message
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _write_logins(path: Path, content: str) -> None:
+    """Replaces the file, readable by its owner only where the system can say so."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as file:
+        file.write(content)
+
+
+async def prepare_demo(db: Database, args: argparse.Namespace, stdin: TextIO) -> str:
+    """A new company for a reviewer (docs/demo-pack.md). Passwords go to a file, never out."""
+    if args.line is not None and not LINE_PATTERN.fullmatch(args.line):
+        raise DomainError("invalid", "The line must be in E.164 form, such as +918000000000.")
+    settings = get_settings()
+    address = settings.web_origins.split(",")[0].strip().rstrip("/")
+    made = await demo_company.create(
+        db, now=_now(), data_dir=settings.data_dir, folder=DEMO_FOLDER, line=args.line
+    )
+    path = (Path(settings.data_dir) / LOGINS_FILE).resolve()
+    content = "\n".join(
+        [
+            f"{made.name} (demo company with sample data)",
+            f"Address: {address}",
+            f"Company: {made.slug}",
+            "",
+            f"Admin:       {made.admin_email}",
+            f"Password:    {made.admin_password}",
+            "",
+            f"Salesperson: {made.sales_email}",
+            f"Password:    {made.sales_password}",
+            "",
+        ]
+    )
+    try:
+        _write_logins(path, content)
+    except OSError as error:
+        raise DomainError(
+            "unavailable",
+            f"The company {made.slug} was made, but {path} could not be written"
+            f" ({type(error).__name__}), so its passwords are lost. Make yourself a new admin,"
+            " which asks for a password, then reset the other logins from that account:\n"
+            f"uv run python -m app.cli create-user --org {made.slug} --email NAME@demo.example"
+            ' --name "NAME" --role admin',
+        ) from None
+    lines = [
+        f"Created the demo company {made.name} ({made.slug}).",
+        f"It has {made.listings} demo listings, {made.leads} sample leads and"
+        f" {made.calls} sample calls.",
+    ]
+    if args.line is None:
+        lines.append("No phone line was changed.")
+    elif made.moved_from:
+        lines.append(f"The line {mask_phone(args.line)} was moved from {made.moved_from} to it.")
+    else:
+        lines.append(f"The line {mask_phone(args.line)} was added to it.")
+    lines += [
+        f"The logins for the reviewer are in {path}",
+        "Callbacks are off and no approval is recorded. To allow them, a person runs the command"
+        " below with the true details, then switches callbacks on in Settings:",
+        f"uv run python -m app.cli record-approval --org {made.slug} --caller-id NUMBER"
+        ' --reference "REFERENCE" --approved-by "NAME" --valid-until YYYY-MM-DD',
+    ]
+    return "\n".join(lines)
+
+
 async def record_approval(db: Database, args: argparse.Namespace, stdin: TextIO) -> str:
     """The only way an approval is made: the app's own role cannot insert one."""
     org_id = await _org_id(db, args.org)
@@ -321,6 +392,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = commands.add_parser("seed-demo", help="create the Demo Realty organisation")
     demo.set_defaults(handler=seed_demo)
+
+    prepare = commands.add_parser("prepare-demo", help="create a new demo company for a reviewer")
+    prepare.add_argument("--line", help="E.164 number to give it; moved if another company has it")
+    prepare.set_defaults(handler=prepare_demo)
 
     listings = commands.add_parser(
         "add-demo-properties", help="add or refresh the drawn demo listings"

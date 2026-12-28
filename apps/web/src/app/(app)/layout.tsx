@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { AccountMenu } from "@/components/account-menu";
 import { Mark } from "@/components/mark";
 import { NAV_ICONS } from "@/components/nav-icons";
+import { buttonVariants } from "@/components/ui/button";
 import { ErrorNote, Loading } from "@/components/ui/states";
 import { api, ApiError } from "@/lib/api";
 import { PRODUCT_NAME } from "@/lib/brand";
@@ -47,6 +48,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const isAdmin = me.data.role === "admin";
   const current = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
   const page = (href: string) => (current(href) ? ("page" as const) : undefined);
+  const demo = me.data.demo;
   const tabs = [...NAV, ...(isAdmin ? ([["/settings", "Settings"]] as const) : [])];
 
   return (
@@ -75,6 +77,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   aria-current={page(href)}
                   className={cn(
                     "block whitespace-nowrap rounded-full px-2 py-2 font-semibold lg:px-[1.125rem]",
+                    // Room for the guide link beside the account button.
+                    demo && "lg:max-xl:px-3",
                     current(href) ? "bg-ink text-sheet" : "hover:bg-blush",
                   )}
                 >
@@ -84,10 +88,24 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             ))}
           </ul>
         </nav>
-        <div className="flex shrink-0 justify-end md:flex-1">
+        <div className="flex shrink-0 items-center justify-end gap-2 md:flex-1">
+          {demo && (
+            // Narrower than this the tabs need the room: the account menu has the link.
+            <Link
+              href="/guide"
+              aria-current={page("/guide")}
+              className={cn(
+                buttonVariants({ variant: current("/guide") ? "selected" : "outline" }),
+                "whitespace-nowrap max-lg:hidden",
+              )}
+            >
+              Demo guide
+            </Link>
+          )}
           <AccountMenu
             name={me.data.user.full_name}
             isAdmin={isAdmin}
+            demo={demo}
             busy={logout.isPending}
             onSignOut={() => logout.mutate()}
           />

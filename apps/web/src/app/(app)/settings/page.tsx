@@ -92,6 +92,8 @@ function Rules({ settings }: { settings: CallbackSettings }) {
       api("/callback-settings", { method: "PATCH", json }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: KEY });
+      // Whether AI calls can be chosen comes with the signed-in user.
+      void client.invalidateQueries({ queryKey: ["me"] });
       setDraft({});
       setConfirming(false);
     },

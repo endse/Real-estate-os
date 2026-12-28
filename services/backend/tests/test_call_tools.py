@@ -376,7 +376,12 @@ async def test_follow_ups_requests_for_a_person_and_stopping(db, org, owner):
     made = await tools.execute(
         "create_follow_up", {"kind": "callback", "reason": "After work", "due_at": due}
     )
-    assert made == {"recorded": True, "kind": "callback", "due": "Wednesday 9 January, 6:30 PM"}
+    assert made == {
+        "recorded": True,
+        "kind": "callback",
+        "due": "Wednesday 9 January, 6:30 PM",
+        "who": "team",
+    }
     naive = await tools.execute(
         "create_follow_up", {"kind": "callback", "reason": "x", "due_at": "2030-01-09T18:30"}
     )

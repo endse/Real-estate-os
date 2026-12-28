@@ -1,0 +1,233 @@
+{
+  "company": "Daydream Homes",
+  "agent_name": "Nira",
+  "form_name": "Website",
+  "consent_text": "I agree that Daydream Homes may call me about my enquiry, including with its AI assistant, and that calls are recorded.",
+  "users": {"admin": "Anjali Mehra", "sales": "Vikram Singh"},
+  "leads": [
+    {"key": "rahul", "name": "Rahul Sharma", "phone": "+910000000001", "status": "visit_scheduled", "source": "inbound_call", "assigned": true, "created": {"call": "c1"}},
+    {"key": "sunita", "name": "सुनीता वर्मा", "phone": "+910000000002", "status": "qualified", "source": "inbound_call", "assigned": false, "created": {"call": "c2"}},
+    {"key": "neha", "name": "Neha Gupta", "phone": "+910000000003", "status": "visit_scheduled", "source": "web", "assigned": true, "created": {"day": -6, "time": "10:10"}},
+    {"key": "arjun", "name": "Arjun Mehta", "phone": "+910000000004", "status": "nurturing", "source": "inbound_call", "assigned": false, "created": {"call": "c4"}},
+    {"key": "priya", "name": "Priya Nair", "phone": "+910000000005", "status": "converted", "source": "inbound_call", "assigned": true, "created": {"call": "c5"}, "status_changed": {"day": -2, "time": "12:30"}},
+    {"key": "imran", "name": "Imran Khan", "phone": "+910000000006", "status": "contacted", "source": "web", "assigned": false, "created": {"day": -2, "time": "16:05"}}
+  ],
+  "visits": [
+    {"key": "v0", "lead": "neha", "home": "NOI-003", "day": 3, "time": "15:00", "status": "cancelled", "booked": {"day": -6, "time": "10:20"}, "cancelled": {"day": -5, "time": "11:00"}},
+    {"key": "v1", "lead": "rahul", "home": "NOI-009", "day": 1, "time": "11:00", "status": "booked", "call": "c1"},
+    {"key": "v2", "lead": "neha", "home": "NOI-001", "day": 2, "time": "16:00", "status": "booked", "call": "c3"},
+    {"key": "v3", "lead": "priya", "home": "GGN-007", "day": -3, "time": "12:00", "status": "attended", "call": "c5"}
+  ],
+  "followups": [
+    {"key": "f1", "lead": "sunita", "kind": "human_requested", "call": "c2", "reason": "Wants a person to talk through a home loan before fixing a visit.", "due": "call_end"},
+    {"key": "f2", "lead": "imran", "kind": "callback", "call": "c6", "reason": "Was at work. Asked for a call from the team about 3 BHK homes in Gurugram.", "due": {"day": 2, "time": "18:00"}}
+  ],
+  "calls": [
+    {
+      "key": "c1", "lead": "rahul", "direction": "inbound", "when": {"minutes_ago": 230}, "end_reason": "agent_ended",
+      "turns": [
+        ["agent", "Namaste, main Nira, {company} ki AI assistant bol rahi hoon, aur yeh call record ho rahi hai. Bataiye, main kaise help karun?"],
+        ["caller", "Hi, main Rahul Sharma bol raha hoon. Noida mein 2 BHK chahiye. Budget 90 lakh tak hai."],
+        ["agent", "Ji Rahul ji. Khud rehne ke liye dekh rahe hain, ya investment?"],
+        ["caller", "Khud rehne ke liye. Bachche chhote hain, society mein play area ho."],
+        ["agent", "Samajh gayi. Do options hain. Pehla {NOI-001.name}, {NOI-001.locality} mein, ready to move hai, metro paas hai aur isme"],
+        ["caller", "Ek minute, ek minute. Pehle price batao."],
+        ["agent", "Ji, sorry. {NOI-001.name} {NOI-001.price} ka hai. Doosra {NOI-009.name}, {NOI-009.locality} mein, {NOI-009.price} ka, {NOI-009.area} carpet."],
+        ["caller", "Doosre wale mein play area hai? Possession kab hai?"],
+        ["agent", "Haan, play area aur covered parking hai. Possession {NOI-009.possession} mein hai."],
+        ["caller", "Theek hai, {NOI-009.possession} tak ruk sakte hain. Ek baar dekhna padega."],
+        ["agent", "Bilkul. Site visit rakh dein? {v1.day} ko {v1.time} ka slot khaali hai."],
+        ["caller", "Haan, woh time theek hai."],
+        ["agent", "Toh confirm kar loon: {NOI-009.name}, {v1.day}, {v1.time}. Sahi hai?"],
+        ["caller", "Haan, sahi hai."],
+        ["agent", "Ho gaya, visit book hai. Aapka reference {v1.ref_spoken} hai. Aur kuch?"],
+        ["caller", "Nahi, bas. Thank you."],
+        ["agent", "Dhanyavaad Rahul ji. Aapka din accha rahe."]
+      ],
+      "summary": {
+        "summary": "The caller wants a 2 BHK in Noida up to 90 lakh to live in, with a play area for young children. A visit to {NOI-009.name} is booked for {v1.when}, reference {v1.ref}.",
+        "interest": "hot",
+        "requirements": {
+          "city": {"value": "Noida", "turn": 1, "quote": "Noida mein 2 BHK chahiye"},
+          "bhk": {"value": 2, "turn": 1, "quote": "2 BHK"},
+          "budget_max_inr": {"value": 9000000, "turn": 1, "quote": "Budget 90 lakh tak hai"},
+          "purpose": {"value": "live_in", "turn": 3, "quote": "Khud rehne ke liye"},
+          "timeline": {"value": "Can wait until {NOI-009.possession}", "turn": 9, "quote": "{NOI-009.possession} tak ruk sakte hain"}
+        },
+        "objections": [],
+        "next_step": "Meet the caller at {NOI-009.name} on {v1.when}."
+      }
+    },
+    {
+      "key": "c2", "lead": "sunita", "direction": "inbound", "when": {"minutes_ago": 95}, "end_reason": "agent_ended",
+      "turns": [
+        ["agent", "नमस्ते, मैं नीरा, {company} की AI assistant बोल रही हूँ, और यह call record हो रही है। बताइए, मैं आपकी क्या मदद करूँ?"],
+        ["caller", "नमस्ते, मैं सुनीता वर्मा बोल रही हूँ। हमें Greater Noida में 3 BHK चाहिए।"],
+        ["agent", "जी सुनीता जी। आपका budget लगभग कितना है?"],
+        ["caller", "एक करोड़ तक। इससे ऊपर नहीं जा पाएँगे।"],
+        ["agent", "ठीक है, एक करोड़ तक। क्या आप अपने रहने के लिए देख रही हैं?"],
+        ["caller", "हाँ, अपने रहने के लिए। दो साल के अंदर shift होना है।"],
+        ["agent", "समझ गई। एक option है, {GRN-006.name}, {GRN-006.locality} में। 3 BHK है, {GRN-006.price_hi} का। Metro पास है।"],
+        ["caller", "Possession कब मिलेगा?"],
+        ["agent", "Possession {GRN-006.possession} में है।"],
+        ["caller", "अच्छा। लेकिन home loan का थोड़ा tension है।"],
+        ["agent", "जी, यह सोचना ज़रूरी है। Loan मिलेगा या नहीं, यह मैं तय नहीं कर सकती। हमारी team आपको ठीक से बता सकती है।"],
+        ["caller", "हाँ, मुझे किसी इंसान से बात करनी है। Team से कोई call करे।"],
+        ["agent", "बिल्कुल। मैं आपकी request team तक पहुँचा देती हूँ। वे आपको call करेंगे।"],
+        ["caller", "Visit हम उसके बाद ही तय करेंगे।"],
+        ["agent", "कोई जल्दी नहीं है। जब आपको ठीक लगे, तब तय कीजिए।"],
+        ["caller", "ठीक है, धन्यवाद।"],
+        ["agent", "धन्यवाद सुनीता जी। अपना ध्यान रखिए।"]
+      ],
+      "summary": {
+        "summary": "The caller wants a 3 BHK in Greater Noida to live in, up to 1 crore. They heard about {GRN-006.name} at {GRN-006.price} and asked for a person to talk about a home loan. No visit is booked.",
+        "interest": "warm",
+        "requirements": {
+          "city": {"value": "Greater Noida", "turn": 1, "quote": "Greater Noida में"},
+          "bhk": {"value": 3, "turn": 1, "quote": "3 BHK चाहिए"},
+          "budget_max_inr": {"value": 10000000, "turn": 3, "quote": "एक करोड़ तक"},
+          "purpose": {"value": "live_in", "turn": 5, "quote": "अपने रहने के लिए"},
+          "timeline": {"value": "Within two years", "turn": 5, "quote": "दो साल के अंदर shift होना है"}
+        },
+        "objections": [
+          {"text": "Worried about getting a home loan.", "turn": 9, "quote": "home loan का थोड़ा tension है"}
+        ],
+        "next_step": "Call them about the home loan, then agree a visit time."
+      }
+    },
+    {
+      "key": "c3", "lead": "neha", "direction": "outbound", "when": {"day": -4, "time": "11:30"}, "end_reason": "agent_ended",
+      "turns": [
+        ["agent", "Hello, main Nira, {company} ki AI assistant, aur yeh call record ho rahi hai. Kya meri baat Neha ji se ho rahi hai? Ek minute hai?"],
+        ["caller", "Haan, Neha bol rahi hoon. Boliye."],
+        ["agent", "Aapne {v0.day} ko {NOI-003.name} ka visit book kiya tha. Sorry, woh flat ab available nahi hai. Team ne woh visit cancel kar diya hai."],
+        ["caller", "Oh. Humein toh woh pasand aaya tha."],
+        ["agent", "Main samajh sakti hoon, sorry. Kya main waisa hi kuch aur dekhun?"],
+        ["caller", "Dekhiye, Noida mein hi. Budget wahi hai, 75 lakh tak. 2 BHK hi chahiye."],
+        ["agent", "Ji. {NOI-001.name} hai, {NOI-001.locality} mein, {NOI-001.price} ka 2 BHK. Ready to move hai aur metro paas hai."],
+        ["caller", "Metro paas hona humare liye zaroori hai. Size kya hai?"],
+        ["agent", "Carpet area {NOI-001.area} hai."],
+        ["caller", "Theek hai, isko dekh lete hain."],
+        ["agent", "{v2.day} ko {v2.time} ka slot khaali hai. Chalega?"],
+        ["caller", "Haan, chalega."],
+        ["agent", "Confirm kar loon: {NOI-001.name}, {v2.day}, {v2.time}. Sahi hai?"],
+        ["caller", "Haan, book kar dijiye."],
+        ["agent", "Ho gaya, visit book hai. Reference {v2.ref_spoken}."],
+        ["caller", "Thank you."],
+        ["agent", "Dhanyavaad Neha ji."]
+      ],
+      "summary": {
+        "summary": "Follow-up call: {NOI-003.name} is no longer available. The caller still wants a 2 BHK in Noida up to 75 lakh near the metro, and a visit to {NOI-001.name} is booked for {v2.when}, reference {v2.ref}.",
+        "interest": "hot",
+        "requirements": {
+          "city": {"value": "Noida", "turn": 5, "quote": "Noida mein hi"},
+          "bhk": {"value": 2, "turn": 5, "quote": "2 BHK hi chahiye"},
+          "budget_max_inr": {"value": 7500000, "turn": 5, "quote": "75 lakh tak"}
+        },
+        "objections": [
+          {"text": "Had liked the home that is no longer available.", "turn": 3, "quote": "Humein toh woh pasand aaya tha"}
+        ],
+        "next_step": "Meet the caller at {NOI-001.name} on {v2.when}."
+      }
+    },
+    {
+      "key": "c4", "lead": "arjun", "direction": "inbound", "when": {"day": -2, "time": "20:15"}, "end_reason": "caller_hangup",
+      "turns": [
+        ["agent", "Hello, I am Nira, the AI assistant of {company}, and this call is recorded. How can I help you?"],
+        ["caller", "Hi, I'm Arjun. I'm only browsing for now. Do you have any plots in Greater Noida?"],
+        ["agent", "Sure, Arjun. Is it for investment, or to build a home?"],
+        ["caller", "Investment, probably. But nothing is decided."],
+        ["agent", "That's fine. Do you have a budget in mind?"],
+        ["caller", "Not really. I just want to know the rates."],
+        ["agent", "{GRN-004.name} in {GRN-004.locality} is {GRN-004.price}. The plot area is {GRN-004.area}."],
+        ["caller", "Hmm. That's more than I expected."],
+        ["agent", "I understand. Prices differ by size and sector. There is no need to decide today."],
+        ["caller", "Right. I may look again after six months or so."],
+        ["agent", "Of course. Would you like to see a plot at some point?"],
+        ["caller", "No, not now. I'll call when I'm serious."],
+        ["agent", "No problem at all. Thank you for calling, Arjun."],
+        ["caller", "Thanks, bye."]
+      ],
+      "summary": {
+        "summary": "The caller is only browsing for a plot in Greater Noida, probably as an investment, and may look again after about six months. They heard the price of {GRN-004.name}, {GRN-004.price}, and did not want a visit.",
+        "interest": "cold",
+        "requirements": {
+          "city": {"value": "Greater Noida", "turn": 1, "quote": "plots in Greater Noida"},
+          "property_type": {"value": "plot", "turn": 1, "quote": "any plots"},
+          "purpose": {"value": "investment", "turn": 3, "quote": "Investment, probably"},
+          "timeline": {"value": "May look again after about six months", "turn": 9, "quote": "after six months or so"}
+        },
+        "objections": [
+          {"text": "Found the price higher than expected.", "turn": 7, "quote": "more than I expected"}
+        ],
+        "next_step": "No call for now. Check in after about six months."
+      }
+    },
+    {
+      "key": "c5", "lead": "priya", "direction": "inbound", "when": {"day": -5, "time": "18:05"}, "end_reason": "agent_ended",
+      "turns": [
+        ["agent", "Namaste, main Nira, {company} ki AI assistant, aur yeh call record ho rahi hai. Bataiye, kaise help karun?"],
+        ["caller", "Hi, main Priya Nair. Gurugram mein 2 BHK builder floor chahiye, metro ke paas."],
+        ["agent", "Ji Priya ji. Budget kitna socha hai?"],
+        ["caller", "Around 1.4 crore tak."],
+        ["agent", "Theek hai. {GGN-007.name}, {GGN-007.locality} mein, {GGN-007.price} ka hai. Ready to move, lift hai aur metro paas hai."],
+        ["caller", "Carpet area kitna hai?"],
+        ["agent", "{GGN-007.area} carpet."],
+        ["caller", "Accha. Parking hai?"],
+        ["agent", "Haan, stilt parking hai."],
+        ["caller", "Dekhna chahenge. Humein do mahine mein shift karna hai."],
+        ["agent", "{v3.day} ko {v3.time} ka slot hai. Chalega?"],
+        ["caller", "Haan, theek hai."],
+        ["agent", "Confirm kar loon: {GGN-007.name}, {v3.day}, {v3.time}. Sahi hai?"],
+        ["caller", "Haan ji, sahi."],
+        ["agent", "Visit book ho gaya. Reference {v3.ref_spoken}."],
+        ["caller", "Great, thanks."],
+        ["agent", "Dhanyavaad Priya ji. Aapka din accha rahe."]
+      ],
+      "summary": {
+        "summary": "The caller wants a 2 BHK builder floor in Gurugram near the metro, around 1.4 crore, and to move within two months. A visit to {GGN-007.name} was booked for {v3.when}, reference {v3.ref}.",
+        "interest": "hot",
+        "requirements": {
+          "city": {"value": "Gurugram", "turn": 1, "quote": "Gurugram mein"},
+          "property_type": {"value": "builder_floor", "turn": 1, "quote": "builder floor"},
+          "bhk": {"value": 2, "turn": 1, "quote": "2 BHK"},
+          "budget_max_inr": {"value": 14000000, "turn": 3, "quote": "Around 1.4 crore tak"},
+          "timeline": {"value": "Within two months", "turn": 9, "quote": "do mahine mein shift karna hai"}
+        },
+        "objections": [],
+        "next_step": "Meet the caller at {GGN-007.name} on {v3.when}."
+      }
+    },
+    {
+      "key": "c6", "lead": "imran", "direction": "outbound", "when": {"day": -1, "time": "17:40"}, "end_reason": "agent_ended",
+      "turns": [
+        ["agent", "Hello, main Nira, {company} ki AI assistant, aur yeh call record ho rahi hai. Kya meri baat Imran ji se ho rahi hai?"],
+        ["caller", "Haan, bol raha hoon."],
+        ["agent", "Aapne website par property ke liye form bhara tha. Abhi do minute hain?"],
+        ["caller", "Main office mein hoon. Jaldi bataiye."],
+        ["agent", "Ji, bas ek sawaal. Aap kis area mein dekh rahe hain?"],
+        ["caller", "Gurugram mein, {GGN-002.locality} ke aas paas. 3 BHK."],
+        ["agent", "Ji. {GGN-002.locality} mein {GGN-002.name} hai, 3 BHK, {GGN-002.price} ka."],
+        ["caller", "Budget 2 crore tak hai. Theek lag raha hai, par abhi baat nahi kar sakta."],
+        ["agent", "Koi baat nahi. Kab call karna theek rahega?"],
+        ["caller", "{f2.day} ko {f2.time} team se call karwa dijiye."],
+        ["agent", "Theek hai: {f2.day}, {f2.time}, hamari team call karegi. Sahi hai?"],
+        ["caller", "Haan, sahi hai."],
+        ["agent", "Note kar liya hai. Dhanyavaad Imran ji."],
+        ["caller", "Thank you."]
+      ],
+      "summary": {
+        "summary": "Call back after a website enquiry: the caller wants a 3 BHK in Gurugram near {GGN-002.locality}, up to 2 crore, and heard about {GGN-002.name}. They were at work and asked for a call from the team on {f2.when}.",
+        "interest": "warm",
+        "requirements": {
+          "city": {"value": "Gurugram", "turn": 5, "quote": "Gurugram mein"},
+          "locality": {"value": "{GGN-002.locality}", "turn": 5, "quote": "{GGN-002.locality} ke aas paas"},
+          "bhk": {"value": 3, "turn": 5, "quote": "3 BHK"},
+          "budget_max_inr": {"value": 20000000, "turn": 7, "quote": "Budget 2 crore tak hai"}
+        },
+        "objections": [],
+        "next_step": "Call on {f2.when} about {GGN-002.name}."
+      }
+    }
+  ]
+}

@@ -94,6 +94,8 @@ async def test_good_login_then_me_then_logout(make_client, make_org, add_user, o
         "user": {"id": str(user.id), "email": user.email, "full_name": "Test Person"},
         "role": "admin",
         "org_name": f"Org {org.slug.removeprefix('org-')}",
+        "ai_calls": False,
+        "demo": False,
         "timezone": "Asia/Kolkata",
     }
     assert response.json() == expected

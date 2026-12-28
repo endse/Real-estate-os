@@ -16,7 +16,7 @@ from app.domain.calls import Turn
 
 URL = "https://api.openai.com/v1/responses"
 TIMEOUT_S = 45.0
-PROMPT_FILE = Path(__file__).parent / "prompts" / "summary_v1.md"
+PROMPT_FILE = Path(__file__).parent / "prompts" / "summary_v2.md"
 _TRIES = 2  # for output that cannot be used
 _DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 
@@ -53,8 +53,8 @@ class ModelSummary(BaseModel):
 class Summarizer(Protocol):
     model: str
 
-    async def summarize(self, turns: Sequence[Turn]) -> ModelSummary:
-        """Raises SummaryError."""
+    async def summarize(self, turns: Sequence[Turn], recorded: Sequence[str] = ()) -> ModelSummary:
+        """recorded: what the CRM itself saved from the call. Raises SummaryError."""
         ...
 
 
@@ -139,16 +139,21 @@ class OpenAISummarizer:
         self.model = model
         self._instructions = PROMPT_FILE.read_text(encoding="utf-8")
 
-    async def summarize(self, turns: Sequence[Turn]) -> ModelSummary:
-        # JSON, so that nothing a caller says can pass itself off as another turn.
-        transcript = json.dumps(
-            [{"turn": n, "speaker": t.speaker, "text": t.text} for n, t in enumerate(turns)],
+    async def summarize(self, turns: Sequence[Turn], recorded: Sequence[str] = ()) -> ModelSummary:
+        # JSON, so that nothing a caller says can pass itself off as another turn or a record.
+        given = json.dumps(
+            {
+                "recorded": list(recorded),
+                "transcript": [
+                    {"turn": n, "speaker": t.speaker, "text": t.text} for n, t in enumerate(turns)
+                ],
+            },
             ensure_ascii=False,
         )
         body = {
             "model": self.model,
             "instructions": self._instructions,
-            "input": transcript,
+            "input": given,
             "store": False,
             "reasoning": {"effort": "low"},
             "text": {

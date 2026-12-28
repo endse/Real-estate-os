@@ -1,6 +1,7 @@
 """Builds the voice session instructions from the prompt files."""
 
 import json
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,21 @@ class CallContext:
     known: dict[str, Any] = field(default_factory=dict)
     """From earlier contact with this caller ID, such as name and budget. Never notes."""
     outbound: bool = False
-    """We rang them, after their enquiry."""
+    """We rang them: after their enquiry, or for a follow-up."""
+    purpose: str | None = None
+    """Set only for a follow-up callback: why we are ringing. Untrusted text."""
+    visits: list[dict[str, str]] = field(default_factory=list)
+    """For a follow-up callback, their upcoming booked visits: property, time, reference."""
+
+
+def _who(name: object) -> str:
+    """The question that opens a follow-up call. Only letters of the first name are used: the
+    name may have come from a caller, and this goes into an instruction."""
+    words = str(name or "").split()
+    first = "".join(c for c in words[0] if unicodedata.category(c)[0] in "LM") if words else ""
+    if first:
+        return f'whether you are speaking to the person named "{first[:30]}"'
+    return "whether you are speaking to the person who asked or agreed to get this call"
 
 
 def build_session_config(
@@ -54,7 +69,15 @@ def build_session_config(
         return Template(text).substitute(values).strip()
 
     live = load("live")
-    if context and context.outbound:
+    if context and context.outbound and context.purpose is not None:
+        values["call_data"] = json.dumps(
+            {"reason_for_call": context.purpose, "booked_visits": context.visits},
+            ensure_ascii=False,
+        )
+        values["who"] = _who(context.known.get("name"))
+        greeting = load("greeting_followup")
+        live = f"{live}\n\n{load('followup')}"
+    elif context and context.outbound:
         greeting = load("greeting_outbound")
         live = f"{live}\n\n{load('outbound')}"
     else:

@@ -19,8 +19,10 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | CRM API | `uv run uvicorn app.api.main:app --port 8100` |
 | Worker (summaries, lost calls, callbacks) | `uv run python -m app.worker` |
 | Allow callbacks | `uv run python -m app.cli record-approval --help` (see `docs/callbacks.md`) |
+| New demo company, with logins for a reviewer | `uv run python -m app.cli prepare-demo` (see `docs/demo-pack.md`) |
 | Demo listings | `uv run python -m app.cli add-demo-properties --org SLUG` (`--unpublish` hides them) |
 | Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
+| Check the web app while it is being served | `NEXT_DIST_DIR=.next-check pnpm check`. Plain `pnpm check` replaces the build in `.next`; the e2e tests use `.next-e2e` |
 
 ## Rules
 - Audio inside the app is always PCM16 little-endian mono 8 kHz in 20 ms frames (320 bytes). Convert only inside a provider adapter.
@@ -31,7 +33,7 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 - Settings come from environment variables through `app/settings.py`. Every new one goes in `.env.example`.
 - Time-dependent code takes an injectable clock, so tests do not sleep for real durations.
 - Tests never call real vendors. Use fakes that follow `docs/voice-protocols.md`.
-- Callbacks: read `docs/callbacks.md` first. The gateway, API and worker must run with the same `OUTBOUND_MODE`.
+- Callbacks and AI follow-up calls: read `docs/callbacks.md` and `docs/ai-followups.md` first. The gateway, API and worker must run with the same `OUTBOUND_MODE`.
 
 ## Database
 - Schema: `migrations/versions/*.sql`. Never edit a migration that has been committed; add a new one.

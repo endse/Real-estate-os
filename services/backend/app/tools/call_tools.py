@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -91,6 +92,10 @@ class FollowUpArgs(ToolArgs):
     kind: Literal["callback", "confirm_details"]
     reason: str = Field(min_length=1, max_length=followups.MAX_REASON)
     due_at: str | None = Field(None, max_length=40, description=_ISO_HELP)
+    caller_asked_for_call: StrictBool = Field(
+        False,
+        description="True only when the caller themselves asked for, or agreed to, a call then.",
+    )
 
 
 class HumanArgs(ToolArgs):
@@ -154,7 +159,7 @@ class _State:
         return " ".join([*parts, *reversed(self.notes)])
 
 
-def _spoken(moment: datetime) -> str:
+def spoken_time(moment: datetime) -> str:
     """ "Monday 28 December, 11 AM", in the timezone the moment already carries."""
     clock = f"{moment.hour % 12 or 12}" + (f":{moment.minute:02d}" if moment.minute else "")
     half = "AM" if moment.hour < 12 else "PM"
@@ -222,7 +227,9 @@ def _match(match: matching.Match) -> dict:
 
 
 def _slots(found: list[visits.Slot]) -> list[dict]:
-    return [{"starts_at": s.starts_at.isoformat(), "spoken": _spoken(s.starts_at)} for s in found]
+    return [
+        {"starts_at": s.starts_at.isoformat(), "spoken": spoken_time(s.starts_at)} for s in found
+    ]
 
 
 class CallTools:
@@ -234,18 +241,24 @@ class CallTools:
         lead_id: UUID | None = None,
         caller_lead_id: UUID | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        outbound_mode: str = "off",
     ) -> None:
-        """`caller_lead_id` is the lead found by caller ID, if any."""
+        """`caller_lead_id` is the lead found by caller ID, if any. AI calls are offered only
+        when `outbound_mode`, the server's, is not "off"."""
         self._db = database
         self._org = org_id
         self._call = call_id
         self._caller_lead = caller_lead_id
         self._now = now
+        self._mode = outbound_mode
         self._actor = Actor("ai", call_id=call_id)
         self._state = _State(lead_id)
         # Parallel tool calls must see a lead attached by an earlier one.
         self._lock = asyncio.Lock()
         self._caller_turns = 0
+        # Kept even if the tool that noticed it fails: from then on no AI call is promised.
+        self._gave_another_number = False
+        self._took_back_ai_call = False
 
     def caller_spoke(self) -> None:
         """The caller has started to speak. A read-back can only be answered after one of these."""
@@ -380,6 +393,14 @@ class CallTools:
                 saved.append("phone")
             else:
                 other_number = True
+                # At once and in its own transaction, so that a later failure cannot undo it.
+                # This one holds no locks yet.
+                self._gave_another_number = True
+                async with self._db.tenant(self._org) as separate:
+                    if await followups.take_back(
+                        separate, self._org, self._actor, self._call, self._now()
+                    ):
+                        self._took_back_ai_call = True
                 if number not in state.other_numbers:
                     state.other_numbers.append(number)
 
@@ -414,6 +435,12 @@ class CallTools:
         result: dict[str, Any] = {"saved": saved, "not_changed": list(kept)}
         if other_number:
             result["note"] = "The other number was noted. The team will confirm it."
+            if self._took_back_ai_call:
+                result["who"] = "team"
+                result["note"] += (
+                    " The call arranged earlier is now with the team, not you: tell the caller"
+                    " the team will call."
+                )
         return result
 
     async def _search_properties(
@@ -546,7 +573,7 @@ class CallTools:
             state.to_confirm = (item.id, starts_at, self._caller_turns)
             return {
                 "booked": False,
-                "read_back": f"{item.name}, {_spoken(visit.starts_at)}",
+                "read_back": f"{item.name}, {spoken_time(visit.starts_at)}",
                 "next": "Not booked yet. Read this back, ask for a yes, then stop and listen. Once"
                 " the caller says yes, call book_visit again with the same values.",
             }
@@ -560,7 +587,7 @@ class CallTools:
             "booked": True,
             "reference": visit.reference,
             "reference_spoken": " ".join(c for c in visit.reference if c.isalnum()),
-            "time": _spoken(visit.starts_at),
+            "time": spoken_time(visit.starts_at),
             "property": visit.property_name,
         }
 
@@ -590,10 +617,42 @@ class CallTools:
             state.notes.append(args.reason)
             made = await self._confirm(connection, state, due)
         else:
-            made = await followups.create_followup(
-                connection, self._org, self._actor, lead_id, args.kind, args.reason, due
-            )
-        return {"recorded": True, "kind": made.kind, "due": _spoken(made.due_at)}
+            made = await self._callback(connection, state, lead_id, args, due)
+        who = "ai" if made.handler == "ai" else "team"
+        return {"recorded": True, "kind": made.kind, "due": spoken_time(made.due_at), "who": who}
+
+    async def _callback(
+        self,
+        connection: AsyncConnection,
+        state: _State,
+        lead_id: UUID,
+        args: FollowUpArgs,
+        due: datetime,
+    ) -> followups.Followup:
+        """The AI's if the caller asked and it may call then; otherwise a person's.
+
+        The AI rings only a number we did not merely hear: the lead found by caller ID (or given
+        by a signed-in user, or that we rang), and only while the caller has named no other one.
+        """
+        create = partial(
+            followups.create_followup,
+            connection,
+            self._org,
+            self._actor,
+            lead_id,
+            args.kind,
+            args.reason,
+            due,
+            now=self._now(),
+        )
+        known_number = self._caller_lead is not None and state.lead_id == self._caller_lead
+        if args.caller_asked_for_call and known_number and not self._gave_another_number:
+            try:
+                return await create(handler="ai", customer_agreed=True, mode=self._mode)
+            except DomainError as error:
+                if error.code not in ("ai_calls_off", "due_too_late"):
+                    raise  # both are refused before anything is written
+        return await create()
 
     async def _request_human(
         self, connection: AsyncConnection, state: _State, args: HumanArgs

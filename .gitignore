@@ -15,5 +15,6 @@ services/backend/var/
 
 # Web
 .next/
+.next-*/
 out/
 *.tsbuildinfo

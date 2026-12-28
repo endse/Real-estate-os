@@ -240,7 +240,12 @@ def create_app(
         call_settings: Settings,
     ) -> None:
         call_tools = CallTools(
-            database, opened.org_id, opened.call_id, opened.lead_id, opened.caller_lead_id
+            database,
+            opened.org_id,
+            opened.call_id,
+            opened.lead_id,
+            opened.caller_lead_id,
+            outbound_mode=call_settings.outbound_mode,
         )
         await CallSession(
             websocket,

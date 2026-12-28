@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.deps import Db, SignedIn
-from app.domain import auth, leads, matching, properties, visits
+from app.domain import auth, followups, leads, matching, properties, visits
 from app.domain.common import Actor, DomainError
 
 router = APIRouter(prefix="/api/leads")
@@ -135,7 +135,8 @@ async def get_lead(lead_id: UUID, user: SignedIn, db: Db, now: Now) -> dict:
                 connection,
                 "SELECT id, direction, status, end_reason, started_at, ended_at,"
                 " recording_path IS NOT NULL AS has_recording,"
-                " telephony_provider IN ('dev', 'browser') AS is_test FROM calls"
+                " telephony_provider IN ('dev', 'browser') AS is_test,"
+                " telephony_provider = 'sample' AS sample FROM calls"
                 " WHERE org_id = :org AND lead_id = :lead"
                 " ORDER BY started_at DESC, id DESC LIMIT :limit",
                 **key,
@@ -151,14 +152,8 @@ async def get_lead(lead_id: UUID, user: SignedIn, db: Db, now: Now) -> dict:
                 " ORDER BY v.starts_at DESC, v.id LIMIT :limit",
                 **key,
             ),
-            "followups": await _rows(
-                connection,
-                "SELECT id, lead_id, call_id, kind, reason, due_at, status, created_at,"
-                " due_at < :now AS overdue FROM followups"
-                " WHERE org_id = :org AND lead_id = :lead AND status = 'open'"
-                " ORDER BY due_at, created_at, id LIMIT :limit",
-                now=now,
-                **key,
+            "followups": await followups.list_for_lead(
+                connection, user.org_id, lead_id, now, _RELATED_LIMIT
             ),
         }
         return await in_org_time(connection, user.org_id, detail)

@@ -22,6 +22,10 @@ def phone() -> str:
 async def clear_leftovers(owner) -> None:
     await rows(
         owner,
+        "UPDATE followups SET handler = 'person' WHERE due_at < '2002-01-01' AND handler = 'ai'",
+    )
+    await rows(
+        owner,
         "UPDATE callbacks SET status = 'cancelled' WHERE created_at < '2002-01-01'"
         " AND status IN ('queued', 'dialing', 'in_call')",
     )

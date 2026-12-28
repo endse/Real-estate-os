@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db import Database
 from app.domain import images, properties, property_images
@@ -75,6 +76,11 @@ def _load(folder: Path) -> list[_Listing]:
     return loaded
 
 
+def load_listings(folder: Path) -> list[_Listing]:
+    """The checked listings and their pictures, for add_listings."""
+    return _load(folder)
+
+
 async def add_demo_properties(
     db: Database,
     org_id: UUID,
@@ -86,101 +92,127 @@ async def add_demo_properties(
 ) -> DemoResult:
     """Adds or refreshes the demo listings. Never deletes a listing."""
     listings = _load(folder)
+    async with property_images.removed_on_failure() as written:
+        async with db.tenant(org_id) as connection:
+            result, replaced = await add_listings(
+                connection,
+                org_id,
+                actor,
+                listings,
+                data_dir=data_dir,
+                now=now or datetime.now(UTC),
+                written=written,
+            )
+    property_images.remove_files(replaced)
+    return result
+
+
+async def add_listings(
+    connection: AsyncConnection,
+    org_id: UUID,
+    actor: Actor,
+    listings: list[_Listing],
+    *,
+    data_dir: str,
+    now: datetime,
+    written: list[Path],
+) -> tuple[DemoResult, list[Path]]:
+    """The same inside the caller's transaction, for listings from load_listings().
+
+    Wrap that transaction in property_images.removed_on_failure(), giving its list as `written`,
+    and remove the returned files of replaced pictures once it has committed.
+    """
     samples = {
         item["property_id"]: item["name"]
         for item in json.loads(SAMPLE_PROPERTIES.read_text(encoding="utf-8"))
     }
-    now = now or datetime.now(UTC)
     created, refreshed, left_alone, replaced = 0, 0, [], []
-    async with property_images.removed_on_failure() as written:
-        async with db.tenant(org_id) as connection:
-            for listing in listings:
-                details = listing.details
-                ref = details["external_ref"]
-                found = (
-                    await connection.execute(
-                        text(
-                            "SELECT id, name, is_demo FROM properties"
-                            " WHERE org_id = :org AND external_ref = :ref FOR NO KEY UPDATE"
-                        ),
-                        {"org": org_id, "ref": ref},
-                    )
-                ).one_or_none()
-                if found and not (found.is_demo or samples.get(ref) == found.name):
-                    left_alone.append(ref)
-                    continue
-                values = {
-                    **details,
-                    "org": org_id,
-                    "amenities": list(details["amenities"]),
-                    "purposes": list(details["purposes"]),
-                    "available": listing.available,
-                    "now": now,
-                }
-                property_id = await connection.scalar(
-                    text(
-                        "INSERT INTO properties (org_id, external_ref, name, city, locality,"
-                        " property_type, bhk, carpet_area_sqft, price_inr, price_verified_at,"
-                        " possession, amenities, purposes, published, available, is_demo)"
-                        " VALUES (:org, :external_ref, :name, :city, :locality, :property_type,"
-                        " :bhk, :carpet_area_sqft, :price_inr, :now, :possession,"
-                        " CAST(:amenities AS text[]), CAST(:purposes AS text[]), true,"
-                        " :available, true)"
-                        " ON CONFLICT (org_id, external_ref) DO UPDATE SET name = excluded.name,"
-                        " city = excluded.city, locality = excluded.locality,"
-                        " property_type = excluded.property_type, bhk = excluded.bhk,"
-                        " carpet_area_sqft = excluded.carpet_area_sqft,"
-                        " price_inr = excluded.price_inr,"
-                        " price_verified_at = excluded.price_verified_at,"
-                        " possession = excluded.possession, amenities = excluded.amenities,"
-                        " purposes = excluded.purposes, published = true,"
-                        " available = excluded.available, is_demo = true, updated_at = now()"
-                        " RETURNING id"
-                    ),
-                    values,
-                )
-                created += found is None
-                refreshed += found is not None
-                # Our earlier drawings make way for the new ones, in the same places. Pictures
-                # that someone uploaded stay.
-                old = (
-                    await connection.execute(
-                        text(
-                            "SELECT id, kind, position FROM property_images WHERE org_id = :org"
-                            " AND property_id = :property AND is_drawing ORDER BY position"
-                        ),
-                        {"org": org_id, "property": property_id},
-                    )
-                ).all()
-                places: dict[str, int] = {}
-                for image in old:
-                    places.setdefault(image.kind, image.position)
-                    replaced += await property_images.delete_image(
-                        connection, org_id, actor, image.id, data_dir=data_dir
-                    )
-                for kind, rendered in listing.pictures:
-                    await property_images.add_image(
-                        connection,
-                        org_id,
-                        actor,
-                        property_id,
-                        rendered,
-                        kind=kind,
-                        is_drawing=True,
-                        position=places.get(kind),
-                        data_dir=data_dir,
-                        written=written,
-                    )
-            await record_audit(
+    for listing in listings:
+        details = listing.details
+        ref = details["external_ref"]
+        found = (
+            await connection.execute(
+                text(
+                    "SELECT id, name, is_demo FROM properties"
+                    " WHERE org_id = :org AND external_ref = :ref FOR NO KEY UPDATE"
+                ),
+                {"org": org_id, "ref": ref},
+            )
+        ).one_or_none()
+        if found and not (found.is_demo or samples.get(ref) == found.name):
+            left_alone.append(ref)
+            continue
+        values = {
+            **details,
+            "org": org_id,
+            "amenities": list(details["amenities"]),
+            "purposes": list(details["purposes"]),
+            "available": listing.available,
+            "now": now,
+        }
+        property_id = await connection.scalar(
+            text(
+                "INSERT INTO properties (org_id, external_ref, name, city, locality,"
+                " property_type, bhk, carpet_area_sqft, price_inr, price_verified_at,"
+                " possession, amenities, purposes, published, available, is_demo)"
+                " VALUES (:org, :external_ref, :name, :city, :locality, :property_type,"
+                " :bhk, :carpet_area_sqft, :price_inr, :now, :possession,"
+                " CAST(:amenities AS text[]), CAST(:purposes AS text[]), true,"
+                " :available, true)"
+                " ON CONFLICT (org_id, external_ref) DO UPDATE SET name = excluded.name,"
+                " city = excluded.city, locality = excluded.locality,"
+                " property_type = excluded.property_type, bhk = excluded.bhk,"
+                " carpet_area_sqft = excluded.carpet_area_sqft,"
+                " price_inr = excluded.price_inr,"
+                " price_verified_at = excluded.price_verified_at,"
+                " possession = excluded.possession, amenities = excluded.amenities,"
+                " purposes = excluded.purposes, published = true,"
+                " available = excluded.available, is_demo = true, updated_at = now()"
+                " RETURNING id"
+            ),
+            values,
+        )
+        created += found is None
+        refreshed += found is not None
+        # Our earlier drawings make way for the new ones, in the same places. Pictures
+        # that someone uploaded stay.
+        old = (
+            await connection.execute(
+                text(
+                    "SELECT id, kind, position FROM property_images WHERE org_id = :org"
+                    " AND property_id = :property AND is_drawing ORDER BY position"
+                ),
+                {"org": org_id, "property": property_id},
+            )
+        ).all()
+        places: dict[str, int] = {}
+        for image in old:
+            places.setdefault(image.kind, image.position)
+            replaced += await property_images.delete_image(
+                connection, org_id, actor, image.id, data_dir=data_dir
+            )
+        for kind, rendered in listing.pictures:
+            await property_images.add_image(
                 connection,
                 org_id,
                 actor,
-                "properties.demo_added",
-                "property",
-                data={"created": created, "refreshed": refreshed, "left_alone": left_alone},
+                property_id,
+                rendered,
+                kind=kind,
+                is_drawing=True,
+                position=places.get(kind),
+                data_dir=data_dir,
+                written=written,
             )
-    property_images.remove_files(replaced)
-    return DemoResult(created, refreshed, left_alone)
+    await record_audit(
+        connection,
+        org_id,
+        actor,
+        "properties.demo_added",
+        "property",
+        data={"created": created, "refreshed": refreshed, "left_alone": left_alone},
+    )
+    return DemoResult(created, refreshed, left_alone), replaced
 
 
 async def unpublish_demo_properties(db: Database, org_id: UUID, actor: Actor) -> int:

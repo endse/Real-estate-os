@@ -1,7 +1,8 @@
-"""Enquiry callbacks (docs/callbacks.md): whether to call, and what became of each attempt.
+"""Callbacks (docs/callbacks.md): whether to call, and what became of each attempt.
 
-Anything unknown means no call. Lock order is customer, then lead, then callback, then the
-organisation's callback settings.
+A callback comes from an enquiry form or from a follow-up given to the AI (docs/ai-followups.md).
+Anything unknown means no call. Lock order is customer, then lead, then callback (and its
+follow-up), then the organisation's callback settings.
 """
 
 import hashlib
@@ -33,6 +34,10 @@ TOKEN_TTL = timedelta(minutes=3)
 RETRY_AFTER = (timedelta(hours=1), timedelta(hours=4))
 BUSY_WAIT = timedelta(seconds=15)
 CUSTOMER_WINDOW = timedelta(days=7)
+# How long a follow-up waits while its customer has another callback active.
+FOLLOWUP_WAIT = timedelta(minutes=1)
+# How long a callback waits while its customer is on a call with us.
+ON_CALL_WAIT = timedelta(minutes=1)
 # How long after the longest possible call an answered attempt is given up.
 ANSWERED_GRACE = timedelta(minutes=2)
 CLOSED_BY_PROVIDER = ("busy", "no_answer", "failed")
@@ -76,8 +81,11 @@ class Facts:
     spoken_since: bool
     callback_attempts: int
     customer_attempts: int
-    """In the last 7 days, across callbacks."""
+    """In the last 7 days, across callbacks. Counted in live mode only."""
     active_attempts: int
+    on_call: bool
+    """A call with this customer is in progress. One whose gateway died counts until the worker
+    closes it, at most the longest call plus LOST_GRACE later."""
 
 
 @dataclass(frozen=True)
@@ -123,9 +131,12 @@ class Callback:
     id: UUID
     status: str
     reason: str | None
-    enquired_at: datetime
+    enquired_at: datetime | None
     next_attempt_at: datetime | None
     attempts: list[Attempt]
+    followup_id: UUID | None = None
+    purpose: str | None = None
+    """The follow-up's reason."""
 
 
 @dataclass(frozen=True)
@@ -133,7 +144,9 @@ class Locked:
     id: UUID
     customer_id: UUID
     lead_id: UUID
-    enquiry_id: UUID
+    enquiry_id: UUID | None
+    """One of enquiry_id and followup_id is set."""
+    followup_id: UUID | None
     status: str
     next_attempt_at: datetime | None
     phone: str
@@ -209,6 +222,8 @@ def decide(facts: Facts, now: datetime) -> Decision:
         return block("consent_expired")
     if opening > now:
         return Decision("wait", until=opening)
+    if facts.on_call:
+        return Decision("wait", until=now + ON_CALL_WAIT)
     if facts.active_attempts >= settings.max_concurrent:
         return Decision("wait", until=now + BUSY_WAIT)
     return Decision("call")
@@ -239,7 +254,7 @@ async def _lock(connection: AsyncConnection, org_id: UUID, callback_id: UUID) ->
     row = (
         await connection.execute(
             text(
-                "SELECT enquiry_id, status, next_attempt_at FROM callbacks"
+                "SELECT enquiry_id, followup_id, status, next_attempt_at FROM callbacks"
                 " WHERE org_id = :org AND id = :id FOR UPDATE"
             ),
             params,
@@ -250,6 +265,7 @@ async def _lock(connection: AsyncConnection, org_id: UUID, callback_id: UUID) ->
         customer_id,
         lead_id,
         row.enquiry_id,
+        row.followup_id,
         row.status,
         row.next_attempt_at,
         customer.phone_e164,
@@ -275,20 +291,29 @@ async def _facts(
         "callback": callback.id,
         "customer": callback.customer_id,
         "enquiry": callback.enquiry_id,
+        "followup": callback.followup_id,
         "since": now - CUSTOMER_WINDOW,
     }
-    consented_at = await connection.scalar(
-        text(
+    if callback.followup_id is None:
+        consent_query = (
             "SELECT submitted_at FROM enquiries WHERE org_id = :org AND id = :enquiry"
             " AND consent_text ~ '\\S'"
-        ),
-        params,
-    )
+        )
+        # A call that started at or after the enquiry counts.
+        after = ">="
+    else:
+        consent_query = (
+            "SELECT consent_at FROM followups WHERE org_id = :org AND id = :followup"
+            " AND consent_basis IS NOT NULL"
+        )
+        # The call in which they asked started before they did, and does not count.
+        after = ">"
+    consented_at = await connection.scalar(text(consent_query), params)
     spoken = await connection.scalar(
         text(
             "SELECT EXISTS (SELECT 1 FROM calls c JOIN transcript_turns t ON t.call_id = c.id"
             " WHERE c.org_id = :org AND c.customer_id = :customer AND c.status = 'completed'"
-            " AND c.started_at >= :enquired AND t.speaker = 'caller' AND t.text ~ '\\S')"
+            f" AND c.started_at {after} :enquired AND t.speaker = 'caller' AND t.text ~ '\\S')"
         ),
         {**params, "enquired": consented_at},
     )
@@ -310,6 +335,13 @@ async def _facts(
         ),
         params,
     )
+    on_call = await connection.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM calls WHERE org_id = :org AND customer_id = :customer"
+            " AND status = 'in_progress')"
+        ),
+        params,
+    )
     facts = Facts(
         mode=config.mode,
         test_numbers=config.test_numbers,
@@ -322,8 +354,10 @@ async def _facts(
         lead_status=callback.lead_status,
         spoken_since=spoken,
         callback_attempts=counts.this_one,
-        customer_attempts=counts.recent,
+        # In test and dev the numbers are the owner's own: rehearsing uses up nothing.
+        customer_attempts=counts.recent if config.mode == "live" else 0,
         active_attempts=active,
+        on_call=on_call,
     )
     return facts, approval.id if approval else None
 
@@ -377,7 +411,20 @@ async def _block(
     connection: AsyncConnection, org_id: UUID, callback: Locked, reason: str, now: datetime
 ) -> None:
     await _set(connection, org_id, callback.id, "blocked", now, reason=reason)
-    await _give_to_a_person(connection, org_id, callback.lead_id, reason, now)
+    await _hand_over(connection, org_id, callback, reason, now)
+
+
+async def _hand_over(
+    connection: AsyncConnection, org_id: UUID, callback: Locked, reason: str, now: datetime
+) -> None:
+    """A follow-up's callback gives back that follow-up; an enquiry's makes one."""
+    if callback.followup_id is None:
+        await _give_to_a_person(connection, org_id, callback.lead_id, reason, now)
+    elif callback.opted_out:
+        await followups.suppress(connection, org_id, callback.followup_id)
+    else:
+        why = _WHY.get(reason, reason)
+        await followups.hand_back(connection, org_id, callback.followup_id, why, now)
 
 
 async def submit(
@@ -454,8 +501,8 @@ async def submit(
         callback_id = active.id
         await connection.execute(
             text(
-                "UPDATE callbacks SET lead_id = :lead, enquiry_id = :enquiry, updated_at = :now"
-                " WHERE org_id = :org AND id = :id"
+                "UPDATE callbacks SET lead_id = :lead, enquiry_id = :enquiry, followup_id = NULL,"
+                " updated_at = :now WHERE org_id = :org AND id = :id"
             ),
             {
                 "lead": lead.id,
@@ -501,6 +548,133 @@ async def claim(connection: AsyncConnection, now: datetime, lease_s: int) -> tup
     return None if row is None else (row.org_id, row.callback_id)
 
 
+async def claim_followup(
+    connection: AsyncConnection, now: datetime, lease_s: int, *, calls_off: bool = False
+) -> tuple | None:
+    """(org_id, followup_id) of a due AI follow-up, across organisations."""
+    row = (
+        await connection.execute(
+            text("SELECT org_id, followup_id FROM claim_ai_followup(:now, :lease, :off)"),
+            {"now": now, "lease": lease_s, "off": calls_off},
+        )
+    ).one_or_none()
+    return None if row is None else (row.org_id, row.followup_id)
+
+
+async def queue_followup(
+    connection: AsyncConnection,
+    org_id: UUID,
+    followup_id: UUID,
+    now: datetime,
+    *,
+    calls_off: bool = False,
+) -> None:
+    """Makes the callback of a due AI follow-up. Whether to dial is decided by start_attempt.
+
+    With calls off nothing will dial it, so it goes to a person instead.
+    """
+    params = {"org": org_id, "id": followup_id}
+    found = (
+        await connection.execute(
+            text(
+                "SELECT f.lead_id, l.customer_id FROM followups f JOIN leads l ON l.id = f.lead_id"
+                " WHERE f.org_id = :org AND f.id = :id"
+            ),
+            params,
+        )
+    ).one_or_none()
+    if found is None:
+        return
+    params |= {"lead": found.lead_id, "customer": found.customer_id, "now": now}
+    opted_out_at = await connection.scalar(
+        text(
+            "SELECT do_not_contact_at FROM customers WHERE org_id = :org AND id = :customer"
+            " FOR UPDATE"
+        ),
+        params,
+    )
+    await leads.get_lead(connection, org_id, found.lead_id, for_update=True)
+    due = await connection.scalar(
+        text(
+            "SELECT 1 FROM followups WHERE org_id = :org AND id = :id AND status = 'open'"
+            " AND handler = 'ai' AND due_at <= :now FOR UPDATE"
+        ),
+        params,
+    )
+    if not due:
+        return  # changed since it was claimed
+    if opted_out_at is not None:
+        await followups.suppress(connection, org_id, followup_id)
+        return
+    if calls_off:
+        await _switch_off(connection, org_id, followup_id, now)
+        return
+    active = (
+        await connection.execute(
+            text(
+                "SELECT followup_id FROM callbacks WHERE org_id = :org"
+                " AND customer_id = :customer AND status IN ('queued', 'dialing', 'in_call')"
+            ),
+            params,
+        )
+    ).one_or_none()
+    if active:
+        if active.followup_id != followup_id:
+            await connection.execute(
+                text(
+                    "UPDATE followups SET ai_claimed_until = :until"
+                    " WHERE org_id = :org AND id = :id"
+                ),
+                {**params, "until": now + FOLLOWUP_WAIT},
+            )
+        return
+    await connection.execute(
+        text(
+            "INSERT INTO callbacks (org_id, lead_id, customer_id, followup_id, status,"
+            " next_attempt_at, created_at, updated_at) VALUES (:org, :lead, :customer, :id,"
+            " 'queued', :now, :now, :now)"
+        ),
+        params,
+    )
+
+
+async def _switch_off(
+    connection: AsyncConnection, org_id: UUID, followup_id: UUID, now: datetime
+) -> None:
+    """A due follow-up while calls are off. A call already under way is left to finish."""
+    params = {"org": org_id, "id": followup_id, "now": now}
+    under_way = await connection.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM callbacks WHERE org_id = :org AND followup_id = :id"
+            " AND status IN ('dialing', 'in_call'))"
+        ),
+        params,
+    )
+    if under_way:
+        return
+    await connection.execute(
+        text(
+            "UPDATE callbacks SET status = 'blocked', reason = 'mode_off', next_attempt_at = NULL,"
+            " claimed_until = NULL, updated_at = :now"
+            " WHERE org_id = :org AND followup_id = :id AND status = 'queued'"
+        ),
+        params,
+    )
+    await followups.hand_back(connection, org_id, followup_id, _WHY["mode_off"], now)
+
+
+async def _still_wanted(
+    connection: AsyncConnection, org_id: UUID, followup_id: UUID, now: datetime
+) -> bool:
+    return await connection.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM followups WHERE org_id = :org AND id = :id"
+            " AND status = 'open' AND handler = 'ai' AND due_at <= :now)"
+        ),
+        {"org": org_id, "id": followup_id, "now": now},
+    )
+
+
 async def start_attempt(
     connection: AsyncConnection,
     org_id: UUID,
@@ -511,6 +685,12 @@ async def start_attempt(
     """The full check again. The caller must commit before dialling what this returns."""
     callback = await _lock(connection, org_id, callback_id)
     if callback.status != "queued" or callback.next_attempt_at > now:
+        return None
+    if callback.followup_id and not await _still_wanted(
+        connection, org_id, callback.followup_id, now
+    ):
+        # Completing, moving or handing over cancels the callback, so this should not happen.
+        await _set(connection, org_id, callback_id, "cancelled", now, reason="follow_up_changed")
         return None
     settings = await callback_settings.read(connection, org_id, lock=True)
     facts, approval_id = await _facts(connection, org_id, callback, settings, config, now)
@@ -594,7 +774,7 @@ async def _retry_or_give_up(
     settings = await callback_settings.read(connection, org_id)
     if made >= settings.max_attempts:
         await _set(connection, org_id, callback.id, "unreached", now, reason="attempts_used")
-        await _give_to_a_person(connection, org_id, callback.lead_id, "attempts_used", now)
+        await _hand_over(connection, org_id, callback, "attempts_used", now)
         return
     wait = RETRY_AFTER[min(made, len(RETRY_AFTER)) - 1]
     await _set(connection, org_id, callback.id, "queued", now, next_attempt_at=now + wait)
@@ -793,6 +973,8 @@ async def call_finished(
         await _set(connection, org_id, callback.id, "cancelled", now, reason="do_not_contact")
     elif spoke:
         await _set(connection, org_id, callback.id, "done", now)
+        if callback.followup_id:
+            await followups.spoken(connection, org_id, callback.followup_id)
     else:
         await _retry_or_give_up(connection, org_id, callback, now)
 
@@ -804,8 +986,10 @@ async def _views(
     rows = (
         await connection.execute(
             text(
-                "SELECT b.id, b.status, b.reason, e.submitted_at, b.next_attempt_at"
-                " FROM callbacks b JOIN enquiries e ON e.id = b.enquiry_id"
+                "SELECT b.id, b.status, b.reason, e.submitted_at, b.next_attempt_at,"
+                " b.followup_id, f.reason AS purpose"
+                " FROM callbacks b LEFT JOIN enquiries e ON e.id = b.enquiry_id"
+                " LEFT JOIN followups f ON f.id = b.followup_id"
                 " WHERE b.org_id = :org"
                 " AND (CAST(:lead AS uuid) IS NULL OR b.lead_id = CAST(:lead AS uuid))"
                 " AND (CAST(:id AS uuid) IS NULL OR b.id = CAST(:id AS uuid))"
@@ -828,13 +1012,15 @@ async def _views(
             row.id,
             row.status,
             row.reason,
-            row.submitted_at.astimezone(zone),
+            row.submitted_at.astimezone(zone) if row.submitted_at else None,
             row.next_attempt_at.astimezone(zone) if row.next_attempt_at else None,
             [
                 Attempt(a.status, a.started_at.astimezone(zone), a.call_id)
                 for a in attempts
                 if a.callback_id == row.id
             ],
+            row.followup_id,
+            row.purpose,
         )
         for row in rows
     ]
@@ -853,6 +1039,8 @@ async def cancel(
     if callback.status != "queued":
         raise DomainError("not_open", "Only a waiting callback can be cancelled.")
     await _set(connection, org_id, callback_id, "cancelled", now, reason="cancelled_by_team")
+    if callback.followup_id:
+        await followups.give_to_person(connection, org_id, callback.followup_id)
     await record_activity(
         connection,
         org_id,

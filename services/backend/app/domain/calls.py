@@ -18,6 +18,8 @@ MAX_PAGE = 100
 MAX_LIVE = 20
 UNBOOKED_VISIT_DELAY = timedelta(hours=1)
 TEST_PROVIDERS = ("dev", "browser")
+# Calls written for a demo company: nobody made them and there is no recording.
+SAMPLE_PROVIDER = "sample"
 
 _CALLS = (
     "SELECT id, customer_id, lead_id, telephony_provider, provider_call_id, direction,"
@@ -54,6 +56,8 @@ class Call:
     transcript: tuple[Turn, ...] = ()  # filled by get_call and finish_call only
     is_test: bool = False
     """Made from the dev phone page or from the CRM, not over a phone network."""
+    sample: bool = False
+    """Written for a demo company (docs/demo-pack.md)."""
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,7 @@ def _call(row, zone: ZoneInfo) -> Call:
         usage=_json(row.usage),
         recording_path=row.recording_path,
         is_test=row.telephony_provider in TEST_PROVIDERS,
+        sample=row.telephony_provider == SAMPLE_PROVIDER,
     )
 
 

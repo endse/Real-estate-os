@@ -1,7 +1,8 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useCallback, useState } from "react";
 import { CallTiles } from "@/components/calls";
 import { DayPanel, planDay } from "@/components/day-line";
 import { FollowupList } from "@/components/followups";
@@ -14,6 +15,7 @@ import { VisitList } from "@/components/visits";
 import { api, ApiError, query } from "@/lib/api";
 import { addDays, dayLabel, dayOf, zonedIso } from "@/lib/format";
 import { pollPending, useLeadNames, useNow } from "@/lib/queries";
+import { pollFollowups, useFollowupChange } from "@/lib/refresh";
 import { useMe } from "@/lib/session";
 import { type CallItem, type Dashboard, type Followup, type Visit } from "@/lib/types";
 
@@ -22,7 +24,7 @@ const SHOWN = 8;
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 export default function DashboardPage() {
-  const { zone } = useMe();
+  const { zone, demo } = useMe();
   // The signed-in layout renders only in the browser, so the clock cannot upset hydration.
   const now = useNow();
   const today = dayOf(new Date(now), zone);
@@ -50,7 +52,14 @@ export default function DashboardPage() {
   const followups = useQuery({
     queryKey: ["followups"],
     queryFn: () => api<{ items: Followup[] }>("/followups?limit=200"),
+    refetchInterval: (q) => pollFollowups(q.state.data?.items ?? []),
   });
+  const client = useQueryClient();
+  const refreshCounts = useCallback(
+    () => void client.invalidateQueries({ queryKey: ["dashboard"] }),
+    [client],
+  );
+  useFollowupChange(followups.data?.items, refreshCounts);
 
   const data = dashboard.data;
   const upcoming =
@@ -83,6 +92,14 @@ export default function DashboardPage() {
           <p className="text-base">
             {count(visitCount, "visit")} and {count(dueCount, "follow-up")}.
             {late > 0 && ` ${late} ${late === 1 ? "is" : "are"} overdue.`}
+          </p>
+        )}
+        {demo && (
+          <p className="flex flex-wrap items-center gap-x-2">
+            Demo company with sample data
+            <Link href="/guide" className="link inline-flex items-center font-semibold max-md:min-h-11">
+              Open the demo guide
+            </Link>
           </p>
         )}
       </PageHeader>

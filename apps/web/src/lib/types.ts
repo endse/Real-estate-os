@@ -7,6 +7,10 @@ export interface Me {
   role: Role;
   org_name: string;
   timezone: string;
+  /** Whether AI calls can be chosen now. */
+  ai_calls: boolean;
+  /** A demo company, which has sample data and the demo guide. */
+  demo: boolean;
 }
 
 export interface User {
@@ -89,6 +93,8 @@ export interface LeadCall {
   has_recording: boolean;
   /** A call from the developer phone or from "Talk to the agent". */
   is_test?: boolean;
+  /** Written for a demo company: no real call, no recording. */
+  sample: boolean;
 }
 
 export interface Visit {
@@ -109,6 +115,16 @@ export interface Slot {
   ends_at: string;
 }
 
+export interface AiCall {
+  callback_id: string;
+  status: CallbackStatus;
+  reason: string | null;
+  next_attempt_at: string | null;
+  /** How many have been made. */
+  attempts: number;
+  call_id: string | null;
+}
+
 export interface Followup {
   id: string;
   lead_id: string;
@@ -118,6 +134,9 @@ export interface Followup {
   due_at: string;
   status: string;
   overdue: boolean;
+  handler: "person" | "ai";
+  /** Its newest AI callback, if it has had one. */
+  ai_call: AiCall | null;
   customer_name?: string | null;
   customer_phone?: string;
 }
@@ -275,7 +294,11 @@ export interface Callback {
   id: string;
   status: CallbackStatus;
   reason: string | null;
-  enquired_at: string;
+  /** Null when the call is for a follow-up. */
+  enquired_at: string | null;
+  followup_id: string | null;
+  /** The follow-up's reason; null for an enquiry. */
+  purpose: string | null;
   next_attempt_at: string | null;
   attempts: CallbackAttempt[];
 }
@@ -308,6 +331,13 @@ export interface CallbackSettings {
   max_concurrent: number;
   approval: CallbackApproval | null;
   forms: EnquiryForm[];
+}
+
+/** Where the demo guide's buttons go, in a demo company. */
+export interface DemoGuide {
+  enquiry_key: string | null;
+  /** The sample call with the most to show. */
+  call_id: string | null;
 }
 
 /** What a visitor to the public form is shown. */

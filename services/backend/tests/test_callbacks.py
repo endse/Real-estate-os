@@ -88,6 +88,7 @@ def facts(**changes) -> callbacks.Facts:
         callback_attempts=0,
         customer_attempts=0,
         active_attempts=0,
+        on_call=False,
     )
     return replace(base, **changes)
 

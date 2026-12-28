@@ -1,7 +1,8 @@
 """Background work: uv run python -m app.worker.
 
-Writes the summary of each finished call, closes calls whose gateway was lost, and places enquiry
-callbacks unless OUTBOUND_MODE is off.
+Writes the summary of each finished call, closes calls whose gateway was lost, and places
+callbacks: for enquiries and for follow-ups given to the AI. With OUTBOUND_MODE off it places none,
+and hands each due AI follow-up back to a person.
 The queues are tables. No transaction is open while the model or the phone company is working.
 """
 
@@ -96,9 +97,10 @@ class Worker:
     async def _summarise(self, org_id: UUID, call_id: UUID, attempts: int) -> None:
         async with self._db.tenant(org_id) as connection:
             turns = (await calls.get_call(connection, org_id, call_id)).transcript
+            recorded = await summaries.recorded(connection, org_id, call_id)
         try:
             async with asyncio.timeout(VENDOR_LIMIT_S):
-                answer = await self._summarizer.summarize(turns)
+                answer = await self._summarizer.summarize(turns, recorded)
         except TimeoutError:
             raise SummaryError("timeout", retryable=True) from None
         checked = verify(answer, turns)
@@ -149,6 +151,9 @@ class CallbackWorker:
     async def run(self) -> None:
         """Until cancelled."""
         async with asyncio.TaskGroup() as group:
+            group.create_task(self._loop("follow-up queueing", self.queue_once))
+            if self._config.mode == "off":
+                return  # nothing is dialled, and the phone company is never asked anything
             group.create_task(self._loop("callback dialling", self.dial_once))
             group.create_task(self._loop("callback checking", self.check_once))
 
@@ -166,6 +171,23 @@ class CallbackWorker:
             outage = 0.0
             if not worked:
                 await self._wait(CALLBACK_IDLE_S)
+
+    async def queue_once(self) -> bool:
+        """Takes at most one due AI follow-up: a callback, or back to a person if calls are off.
+        False if none was due."""
+        off = self._config.mode == "off"
+        async with self._db.anonymous() as connection:
+            job = await callbacks.claim_followup(
+                connection, self._now(), CALLBACK_LEASE_S, calls_off=off
+            )
+        if job is None:
+            return False
+        org_id, followup_id = job
+        async with self._db.tenant(org_id) as connection:
+            await callbacks.queue_followup(
+                connection, org_id, followup_id, self._now(), calls_off=off
+            )
+        return True
 
     async def dial_once(self) -> bool:
         """Takes at most one due callback. False if none was due."""
@@ -309,8 +331,7 @@ async def _serve(settings: Settings, url: str, key: str) -> None:
                 group.create_task(Worker(database, summariser).run())
                 lost = LostCalls(database, settings.max_call_seconds, settings.data_dir)
                 group.create_task(lost.run())
-                if settings.outbound_mode != "off":
-                    group.create_task(_callback_worker(settings, database, http).run())
+                group.create_task(_callback_worker(settings, database, http).run())
     finally:
         await database.dispose()
 
@@ -318,8 +339,8 @@ async def _serve(settings: Settings, url: str, key: str) -> None:
 def _callback_worker(
     settings: Settings, database: Database, http: httpx.AsyncClient
 ) -> CallbackWorker:
-    dev = settings.outbound_mode == "dev"
-    dialler = DevDialler() if dev else ExotelDialler(http, settings)
+    real = settings.outbound_mode in ("test", "live")
+    dialler = ExotelDialler(http, settings) if real else DevDialler()
     config = callbacks.CallbackConfig(settings.outbound_mode, settings.test_numbers)
     logger.info("callback worker started, mode %s", settings.outbound_mode)
     return CallbackWorker(database, dialler, config, settings.max_call_seconds)

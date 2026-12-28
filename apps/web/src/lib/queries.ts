@@ -3,6 +3,7 @@
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, query } from "./api";
+import { pollFollowups } from "./refresh";
 import { useMe } from "./session";
 import type { CallItem, Lead, LeadDetail, Page, Property, User } from "./types";
 
@@ -31,7 +32,11 @@ export const pollPending = (items: CallItem[]) =>
   items.some((call) => call.summary?.status === "pending") ? POLL_MS : false;
 
 export function useLead(id: string) {
-  return useQuery({ queryKey: ["lead", id], queryFn: () => api<LeadDetail>(`/leads/${id}`) });
+  return useQuery({
+    queryKey: ["lead", id],
+    queryFn: () => api<LeadDetail>(`/leads/${id}`),
+    refetchInterval: (q) => pollFollowups(q.state.data?.followups ?? []),
+  });
 }
 
 function useLeadQueries(ids: string[]) {

@@ -92,7 +92,7 @@ for (const [status, code, message, shown] of [
 }
 
 const card = (page: import("@playwright/test").Page) =>
-  page.getByRole("region", { name: "AI callback" });
+  page.getByRole("region", { name: "AI calls" });
 
 test("lead without callbacks has no card", async ({ page, mock }) => {
   await page.goto(ANITA);

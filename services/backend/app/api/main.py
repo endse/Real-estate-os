@@ -16,6 +16,7 @@ from app.api import (
     callbacks,
     calls,
     dashboard,
+    demo_guide,
     enquiries,
     followups,
     leads,
@@ -44,6 +45,7 @@ ROUTERS: list[APIRouter] = [
     enquiries.router,
     org_settings.router,
     browser_calls.router,
+    demo_guide.router,
 ]
 
 # A page on another site can send a form here with the user's cookie, but cannot add this header.
@@ -62,6 +64,8 @@ STATUS_BY_CODE = {
     "idempotency_conflict": 409,
     "not_booked": 409,
     "not_open": 409,
+    "ai_calls_off": 409,
+    "call_under_way": 409,
     "unavailable": 409,
     "do_not_contact": 409,
     "too_many_images": 409,
