@@ -5,16 +5,12 @@ services:
     name: realestate-os
     runtime: docker
     region: singapore
-    plan: 1c-2g
+    # Free: no disk and no Shell, and it sleeps after 15 minutes. See docs/hosting.md to pay for more.
+    plan: free
     dockerfilePath: ./deploy/Dockerfile
     dockerContext: .
-    numInstances: 1
-    autoDeploy: false
+    autoDeployTrigger: 'off'
     healthCheckPath: /healthz
-    disk:
-      name: data
-      mountPath: /data
-      sizeGB: 5
     envVars:
       # The one address setting, such as https://crm.example.com (no path).
       - key: PUBLIC_URL
