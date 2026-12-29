@@ -5,6 +5,7 @@ The API key is part of the URL, so the URL must never be logged or put in an exc
 
 import base64
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
@@ -33,9 +34,20 @@ _INPUT_RATE = 16000
 _OUTPUT_RATE = 24000
 
 
+@dataclass
+class _ToolBatch:
+    """Collects results for parallel functionCalls from one toolCall turn into one toolResponse."""
+
+    order: list[str]
+    pending: set[str]
+    responses: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
 class GeminiLiveProvider(WebsocketProvider):
     name = "gemini_live"
-    capabilities = Capabilities(full_duplex=False, emits_interrupted=True)
+    capabilities = Capabilities(
+        full_duplex=False, emits_interrupted=True, supports_instructions=True
+    )
 
     def __init__(
         self,
@@ -47,6 +59,7 @@ class GeminiLiveProvider(WebsocketProvider):
         silence_ms: int,
         start_sensitivity: str = "LOW",
         end_sensitivity: str = "LOW",
+        temperature: float | None = None,
         url: str = _URL,
         connect_timeout: float = 10.0,
     ) -> None:
@@ -57,25 +70,33 @@ class GeminiLiveProvider(WebsocketProvider):
         self._silence_ms = silence_ms
         self._start_sensitivity = start_sensitivity
         self._end_sensitivity = end_sensitivity
+        self._temperature = temperature
         self._upsampler = StreamResampler(SAMPLE_RATE, _INPUT_RATE)
         self._downsampler = StreamResampler(_OUTPUT_RATE, SAMPLE_RATE)
         self._calls: dict[str, str] = {}  # unanswered call id -> function name
+        self._batches: dict[str, _ToolBatch] = {}  # unanswered call id -> its batch
 
     def _request(self) -> tuple[str, dict[str, str]]:
         separator = "&" if "?" in self._url else "?"
         return f"{self._url}{separator}key={quote(self._api_key, safe='')}", {}
 
     def _setup(self, config: SessionConfig) -> dict[str, Any]:
-        instructions = f"{config.live_instructions}\n\n{config.backend_instructions}"
+        instructions = (
+            config.single_model_instructions
+            or f"{config.live_instructions}\n\n{config.backend_instructions}"
+        )
+        generation: dict[str, Any] = {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self._voice}},
+                "languageCode": self._language,
+            },
+        }
+        if self._temperature is not None:
+            generation["temperature"] = self._temperature
         setup: dict[str, Any] = {
             "model": f"models/{self.model}",
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self._voice}},
-                    "languageCode": self._language,
-                },
-            },
+            "generationConfig": generation,
             "systemInstruction": {"parts": [{"text": instructions}]},
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
@@ -84,7 +105,7 @@ class GeminiLiveProvider(WebsocketProvider):
                     "startOfSpeechSensitivity": f"START_SENSITIVITY_{self._start_sensitivity}",
                     "endOfSpeechSensitivity": f"END_SENSITIVITY_{self._end_sensitivity}",
                     "silenceDurationMs": self._silence_ms,
-                    "prefixPaddingMs": 200,
+                    "prefixPaddingMs": 300,
                 }
             },
             "contextWindowCompression": {"slidingWindow": {}},
@@ -132,12 +153,18 @@ class GeminiLiveProvider(WebsocketProvider):
             self._handle_content(content)
         if "toolCall" in message:
             known = True
-            for call in message["toolCall"]["functionCalls"]:
+            calls = message["toolCall"]["functionCalls"]
+            batch = _ToolBatch(
+                order=[call["id"] for call in calls],
+                pending={call["id"] for call in calls},
+            )
+            for call in calls:
+                self._batches[call["id"]] = batch
+            for call in calls:
                 await self._handle_call(call)
         if "toolCallCancellation" in message:
             known = True
-            for call_id in message["toolCallCancellation"]["ids"]:
-                self._calls.pop(call_id, None)
+            await self._handle_cancellation(message["toolCallCancellation"]["ids"])
         if "goAway" in message:
             known = True
             log.warning("gemini_live: vendor warned it will disconnect (goAway)")
@@ -148,6 +175,18 @@ class GeminiLiveProvider(WebsocketProvider):
             self._emit(self._last_error)
         if not known:
             log.debug("gemini_live: ignoring message with keys %s", sorted(message))
+
+    async def _handle_cancellation(self, ids: list[str]) -> None:
+        affected: list[_ToolBatch] = []
+        for call_id in ids:
+            self._calls.pop(call_id, None)
+            batch = self._batches.pop(call_id, None)
+            if batch is not None:
+                batch.pending.discard(call_id)
+                if batch not in affected:
+                    affected.append(batch)
+        for batch in affected:
+            await self._flush_batch(batch)
 
     def _handle_content(self, content: dict[str, Any]) -> None:
         if content.get("interrupted"):
@@ -175,9 +214,22 @@ class GeminiLiveProvider(WebsocketProvider):
 
     async def send_tool_result(self, call_id: str, result: dict[str, Any]) -> None:
         name = self._calls.pop(call_id, None)
+        batch = self._batches.pop(call_id, None)
         if name is None or self._closing:
             return
-        response = {"id": call_id, "name": name, "response": {"result": result}}
+        response: dict[str, Any] = {"id": call_id, "name": name, "response": {"result": result}}
         if name == "end_call":
             response["scheduling"] = "SILENT"  # or it says goodbye a second time
-        await self._send({"toolResponse": {"functionResponses": [response]}})
+        if batch is None:
+            await self._send({"toolResponse": {"functionResponses": [response]}})
+            return
+        batch.pending.discard(call_id)
+        batch.responses[call_id] = response
+        await self._flush_batch(batch)
+
+    async def _flush_batch(self, batch: _ToolBatch) -> None:
+        if batch.pending or not batch.responses or self._closing:
+            return
+        ordered = [batch.responses[cid] for cid in batch.order if cid in batch.responses]
+        batch.responses.clear()
+        await self._send({"toolResponse": {"functionResponses": ordered}})

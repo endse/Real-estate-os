@@ -246,6 +246,7 @@ def create_app(
             opened.lead_id,
             opened.caller_lead_id,
             outbound_mode=call_settings.outbound_mode,
+            context=opened.context,
         )
         await CallSession(
             websocket,

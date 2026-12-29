@@ -75,11 +75,13 @@ services:
       - key: GEMINI_LIVE_LANGUAGE
         value: hi-IN
       - key: GEMINI_LIVE_SILENCE_MS
-        value: "500"
+        value: "800"
       - key: GEMINI_LIVE_START_SENSITIVITY
         value: HIGH
       - key: GEMINI_LIVE_END_SENSITIVITY
-        value: HIGH
+        value: LOW
+      - key: GEMINI_LIVE_TEMPERATURE
+        value: "0.4"
       - key: SESSION_HOURS
         value: "12"
       - key: COOKIE_SECURE

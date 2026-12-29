@@ -250,8 +250,31 @@ def test_one_known_price_is_unambiguous_and_rupee_fields_count():
     assert (found.property_name, found.price) == ("Green Acres", "85 lakh")
 
 
-def test_nothing_is_judged_before_a_tool_has_returned_a_price():
-    assert PriceCheck().check("Keemat assi lakh hai.") is None
+def test_unverified_price_quoted_before_any_tool_is_flagged():
+    found = PriceCheck().check("Keemat assi lakh hai.")
+    assert (
+        found is not None
+        and found.unverified is True
+        and found.said == "assi lakh"
+        and found.rupees == 80 * L
+    )
+    # Caller-stated budgets and non-price numbers before any tool stay silent.
+    with_heard = PriceCheck()
+    with_heard.heard("mera budget assi lakh hai")
+    assert with_heard.check("Assi lakh ke budget mein dekhti hoon.") is None
+    assert PriceCheck().check("Aapne 80 lakh bataya tha.") is None
+    assert PriceCheck().check("Sector 82 mein 720 sq ft.") is None
+
+
+def test_known_budgets_from_tool_context_are_allowed():
+    check = PriceCheck()
+    check.learn({"allowed": True, "known": {"name": "Chirag", "budget_max": "ninety lakh"}})
+    assert check.allows(90 * L) is True
+    assert check.check("Iski keemat ninety lakh hai.") is None
+    assert check.check("Iski keemat assi lakh hai.").unverified is True
+    check.learn({"known": {"budget_min_inr": 75 * L}})
+    assert check.allows(75 * L) is True
+    assert check.check("Iski keemat seventy-five lakh hai.") is None
 
 
 @pytest.mark.parametrize("size", [1, 3, 7])

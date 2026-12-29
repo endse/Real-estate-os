@@ -19,13 +19,14 @@ KEY = "gm-SECRET456"
 READY = {"setupComplete": {}}
 
 
-def make(url: str) -> GeminiLiveProvider:
+def make(url: str, temperature: float | None = None) -> GeminiLiveProvider:
     return GeminiLiveProvider(
         KEY,
         model="gemini-live-1",
         voice="Kore",
         language="hi-IN",
         silence_ms=600,
+        temperature=temperature,
         url=url,
     )
 
@@ -66,7 +67,7 @@ async def test_setup_then_greeting(caplog):
                         "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
                         "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
                         "silenceDurationMs": 600,
-                        "prefixPaddingMs": 200,
+                        "prefixPaddingMs": 300,
                     }
                 },
                 "contextWindowCompression": {"slidingWindow": {}},
@@ -154,6 +155,56 @@ async def test_tool_round_trip_and_cancellation():
         }
         await provider.send_audio(bytes(320))
         assert "realtimeInput" in await vendor.next()
+        await provider.close()
+
+
+async def test_single_model_instructions_temperature_and_batched_tool_responses():
+    from app.voice.providers.base import SessionConfig
+
+    config = SessionConfig(
+        live_instructions="dual live",
+        backend_instructions="dual backend",
+        greeting_instruction="greet",
+        single_model_instructions="cohesive single prompt",
+    )
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url, temperature=0.4)
+        await provider.connect(config)
+        setup = (await vendor.next())["setup"]
+        assert setup["systemInstruction"] == {"parts": [{"text": "cohesive single prompt"}]}
+        assert setup["generationConfig"]["temperature"] == 0.4
+        await vendor.next()  # greeting
+
+        events = provider.events()
+        calls = [
+            {"id": "t1", "name": "save_caller_details", "args": {"city": "Noida"}},
+            {"id": "t2", "name": "search_properties", "args": {"city": "Noida"}},
+        ]
+        await vendor.send({"toolCall": {"functionCalls": calls}})
+        assert (await next_event(events)).call_id == "t1"
+        assert (await next_event(events)).call_id == "t2"
+
+        # Answering the second before the first still waits and preserves original call order.
+        await provider.send_tool_result("t2", {"results": []})
+        assert vendor.received.empty()
+        await provider.send_tool_result("t1", {"saved": ["city"]})
+        sent = await vendor.next()
+        assert sent == {
+            "toolResponse": {
+                "functionResponses": [
+                    {
+                        "id": "t1",
+                        "name": "save_caller_details",
+                        "response": {"result": {"saved": ["city"]}},
+                    },
+                    {
+                        "id": "t2",
+                        "name": "search_properties",
+                        "response": {"result": {"results": []}},
+                    },
+                ]
+            }
+        }
         await provider.close()
 
 

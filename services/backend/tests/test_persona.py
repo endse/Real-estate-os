@@ -52,7 +52,15 @@ def test_nothing_known_is_said_plainly(tmp_path):
 
 
 def test_an_outbound_call_uses_the_outbound_greeting_and_section(tmp_path):
-    context = CallContext("Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5), outbound=True)
+    context = CallContext(
+        "Asha",
+        "Skyline Homes",
+        datetime(2026, 12, 27, 17, 5),
+        {"name": "Chirag", "city": "Noida", "budget_max_inr": 7_700_000},
+        outbound=True,
+        enquiry_message="Interested in 2 BHK near metro",
+        available_cities=("Gurugram", "Noida"),
+    )
     config = build_session_config(settings(tmp_path), [], "Extra line.", context=context)
     assert config.greeting_instruction.startswith("You called this person")
     assert "Asha, the AI assistant of Skyline Homes" in config.greeting_instruction
@@ -60,6 +68,79 @@ def test_an_outbound_call_uses_the_outbound_greeting_and_section(tmp_path):
     assert "You are Asha, the AI phone assistant" in config.live_instructions
     section = config.live_instructions.split("# This call: you rang them")[1]
     assert "Skyline Homes enquiry form" in section and "$" not in section
+    # Outbound prompts must withhold private details until get_caller_context is called.
+    for prompt in (
+        config.live_instructions,
+        config.backend_instructions,
+        config.single_model_instructions,
+    ):
+        for private in ("Chirag", "seventy-seven lakh", "7700000", "near metro"):
+            assert private not in prompt
+        assert "get_caller_context" in prompt
+        assert "Gurugram, Noida" in prompt
     inbound = CallContext("Asha", "Skyline Homes", datetime(2026, 12, 27, 17, 5))
     plain = build_session_config(settings(tmp_path), [], context=inbound)
     assert "you rang them" not in plain.live_instructions
+
+
+def test_single_model_prompt_has_no_delegation_split_and_inbound_formats_context(tmp_path):
+    context = CallContext(
+        "Nira",
+        "Demo Realty",
+        datetime(2026, 12, 28, 15, 0),
+        {"name": "Meera", "budget_max_inr": 9_000_000},
+        visits=[
+            {
+                "property": "Daydream Residency",
+                "time": "Monday 28 December, 4 PM",
+                "reference": "V-1",
+            }
+        ],
+        last_summary="Asked about 2 BHK in Noida. Next step: share options.",
+        available_cities=("Gurugram", "Noida"),
+    )
+    config = build_session_config(settings(tmp_path), [], context=context)
+    single = config.single_model_instructions
+    assert "You are Nira, the AI phone assistant for Demo Realty" in single
+    assert "Delegate to the backend" not in single
+    assert "You support a voice assistant" not in single
+    assert '"budget_max": "ninety lakh"' in single
+    assert "9000000" not in single
+    # Someone else may be using this phone: visits and history wait for get_caller_context.
+    for prompt in (single, config.live_instructions, config.backend_instructions):
+        for private in ("Daydream Residency", "V-1", "Asked about 2 BHK"):
+            assert private not in prompt.replace("Daydream Residency hai Sector", "")
+        assert "Earlier visits or calls are on record" in prompt
+    assert "did not say in this call" in single and "not interested" in single
+    assert "Gurugram, Noida" in single
+    assert "get_caller_context" in single
+
+
+def test_recording_disabled_removes_recorded_mentions_from_v2_prompts(tmp_path):
+    context = CallContext("Nira", "Demo Realty", datetime(2026, 12, 28, 15, 0))
+    config = build_session_config(settings(tmp_path, record_calls=False), [], context=context)
+    assert "recorded" not in config.live_instructions.lower()
+    assert "recorded" not in config.single_model_instructions.lower()
+    assert "recorded" not in config.greeting_instruction.lower()
+
+
+def test_followup_greeting_never_duplicates_recording_notice(tmp_path):
+    context = CallContext(
+        "Nira",
+        "Demo Realty",
+        datetime(2026, 12, 28, 15, 0),
+        {"name": "Kabir"},
+        outbound=True,
+        purpose="Check interest",
+    )
+    with_rec = build_session_config(
+        settings(tmp_path, record_calls=True),
+        [],
+        "Also mention, in a few natural words, that this call is recorded.",
+        context=context,
+    )
+    assert with_rec.greeting_instruction.lower().count("recorded") == 1
+    without_rec = build_session_config(
+        settings(tmp_path, record_calls=False), [], "", context=context
+    )
+    assert "recorded" not in without_rec.greeting_instruction.lower()

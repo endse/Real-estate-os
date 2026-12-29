@@ -128,8 +128,17 @@ class FakeProvider:
     name = "fake"
     model = "fake-1"
 
-    def __init__(self, emits_interrupted: bool = False, connect_error: Exception | None = None):
-        self.capabilities = base.Capabilities(True, emits_interrupted)
+    def __init__(
+        self,
+        emits_interrupted: bool = False,
+        connect_error: Exception | None = None,
+        supports_instructions: bool | None = None,
+    ):
+        self.capabilities = base.Capabilities(
+            True,
+            emits_interrupted,
+            emits_interrupted if supports_instructions is None else supports_instructions,
+        )
         self.connect_error = connect_error
         self.config: base.SessionConfig | None = None
         self.audio: list[bytes] = []

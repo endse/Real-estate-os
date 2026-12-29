@@ -14,6 +14,7 @@ from app.settings import Settings
 from app.tools.call_tools import NOT_CONFIRMED
 from app.voice import exotel
 from app.voice.call_log import CallLog, Recorder
+from app.voice.guardrails import CallGuard, GuardViolation
 from app.voice.metrics import CallMetrics
 from app.voice.playback import PlaybackPacer
 from app.voice.price_check import Misquote, PriceCheck, split_sentences
@@ -42,19 +43,40 @@ RESUME_INSTRUCTION = (
     "[System note, not the caller] A noise cut you off and the caller said nothing. In a few words"
     " pick up naturally, such as 'haan ji, main keh rahi thi', and finish your last point briefly."
 )
+# Cut off by a sound our detector took for speech, with no caller words after it: a cough, or words
+# that were not understood. Wait longer, then only invite them to speak.
+CHECK_IN_AFTER_S = 3.0
+CHECK_IN_INSTRUCTION = (
+    "[System note, not the caller] You stopped because you heard the caller, but no words came"
+    " through. In two or three words in the caller's language, invite them to go on, such as"
+    " 'ji, boliye?'. Then stop and listen."
+)
 RECORDING_NOTICE = "Also mention, in a few natural words, that this call is recorded."
 # Every caller must hear that this is an AI and, if so, that the call is recorded, even if they
 # talked over the greeting.
-SAYS_AI = re.compile(r"\bA\.?I\b|एआई|ए\.? ?आई", re.IGNORECASE)
-SAYS_RECORDED = re.compile(r"record|रिकॉर्ड|रिकार्ड|रेकॉर्ड|रिकोर्ड", re.IGNORECASE)
+SAYS_AI = re.compile(
+    r"\bA\.?\s*I\.?\b|artificial\s+intelligence|ए\.?\s*आई|एआई|आर्टिफिशियल",
+    re.IGNORECASE,
+)
+SAYS_RECORDED = re.compile(
+    r"record|रिकॉर्ड|रिकार्ड|रेकॉर्ड|रेकार्ड|रिकोर्ड",
+    re.IGNORECASE,
+)
 DISCLOSE_AFTER_S = 0.8
 DISCLOSE_TRIES = 3
+# An interruption with less unheard audio than this means the intro had already finished playing.
+INTRO_PLAYED_GRACE_MS = 250
+# Transcripts can arrive before their audio. Nobody speaks faster than this, so less audio than this
+# per character means the introduction was not played yet.
+INTRO_MIN_MS_PER_CHAR = 40
 DISCLOSE_INSTRUCTION = (
-    "[System note, not the caller] The caller has not yet heard your full introduction. Now say, in"
-    " one short friendly sentence, that you are the AI assistant{recorded}. Then stop and listen."
+    "[System note, not the caller] The caller has not yet heard your full introduction. In one"
+    " short natural sentence in the caller's language, mention that you are the AI"
+    " assistant{recorded}. Then stop and listen."
 )
 
 PRICE_ERROR = "price misquoted"
+UNVERIFIED_PRICE_ERROR = "price quoted without lookup"
 MAX_CORRECTIONS = 3
 CORRECT_AFTER_S = 0.5
 # Transcripts often end without punctuation: after this much quiet the sentence is over.
@@ -62,11 +84,18 @@ SENTENCE_DONE_S = 0.8
 MAX_SENTENCE = 1000
 CORRECT_ONE = (
     "[System note, not the caller] You misstated the price of {name}. The correct price is {price},"
-    " said exactly in these words. Correct yourself in one short friendly sentence."
+    " said exactly in these words. Correct yourself in one short friendly sentence in the caller's"
+    " language."
 )
 CORRECT_LIST = (
     "[System note, not the caller] You misstated a price. These are the correct prices, to be said"
-    " exactly in these words: {prices}. Correct yourself in one short friendly sentence."
+    " exactly in these words: {prices}. Correct yourself in one short friendly sentence in the"
+    " caller's language."
+)
+CORRECT_UNVERIFIED_PRICE = (
+    "[System note, not the caller] You stated a property price without checking listings first."
+    " Never guess prices. Call search_properties or clarify in one short sentence in the caller's"
+    " language that you will check the verified price."
 )
 
 SaveCall = Callable[
@@ -134,17 +163,28 @@ class CallSession:
         self._hangup_requested_at: float | None = None
         self._quiet_since: float | None = None
         self._cut_off_at: float | None = None
+        self._cut_off_by_sound = False  # the caller's side made a sound, not just the vendor
         self._heard_at: float | None = None
         self._unheard = False
         self._agent_said = ""
         self._intro = ""  # what the agent has said, until it has introduced itself
+        self._intro_from_ms = 0  # audio played before that
         self._disclosed = False
         self._disclose_tries = 0
         self._silent_since: float | None = None
         self._prices = PriceCheck()
+        if context and not context.outbound:
+            for key in ("budget_min_inr", "budget_max_inr"):
+                val = context.known.get(key)
+                if type(val) is int and val > 0:
+                    self._prices.allow_amount(val)
+        self._call_guard = CallGuard(
+            context.visits if context else (), context.now.date() if context else None
+        )
         self._sentence = ""  # agent words not yet checked
         self._sentence_at = 0.0
         self._to_correct: list[Misquote] = []
+        self._guard_notes: list[GuardViolation] = []
         self._corrections = 0
         self._calm_since: float | None = None
 
@@ -264,9 +304,30 @@ class CallSession:
             self._suppress_until = now + MAX_SUPPRESS_S
             await self._interrupt()
 
+    def _has_disclosure(self) -> bool:
+        recorded = self._recorder is not None
+        return bool(SAYS_AI.search(self._intro)) and (
+            not recorded or bool(SAYS_RECORDED.search(self._intro))
+        )
+
+    def _intro_played(self) -> bool:
+        """Enough audio has played for the words that introduce the agent to have been heard."""
+        needed = [SAYS_AI, SAYS_RECORDED] if self._recorder else [SAYS_AI]
+        end = max(m.end() if (m := p.search(self._intro)) else 0 for p in needed)
+        return self.pacer.played_ms - self._intro_from_ms >= end * INTRO_MIN_MS_PER_CHAR
+
     async def _interrupt(self) -> None:
-        await self.pacer.flush()
-        self._intro = ""  # some of it was never heard
+        flushed_ms = await self.pacer.flush()
+        if not self._disclosed:
+            if (
+                flushed_ms < INTRO_PLAYED_GRACE_MS
+                and self._has_disclosure()
+                and self._intro_played()
+            ):
+                self._disclosed = True
+            else:
+                self._intro = ""  # some of it was never heard
+                self._intro_from_ms = self.pacer.played_ms
         self._sentence = ""
         now = self._clock()
         self.metrics.agent_flushed(now)
@@ -325,9 +386,11 @@ class CallSession:
                 # Play what we have. If the sentence was left unfinished, ask for the rest.
                 if not self._agent_said.rstrip().endswith(SENTENCE_ENDS):
                     self._cut_off_at = self._clock()
+                    self._cut_off_by_sound = False
                 return
             if self.pacer.is_speaking:
                 self._cut_off_at = self._clock()
+                self._cut_off_by_sound = True
                 self._log.interruptions.append(round(self._cut_off_at - self._started_at, 2))
             await self._interrupt()
         elif isinstance(event, base.ToolCall):
@@ -353,6 +416,7 @@ class CallSession:
             return
         try:
             self._prices.heard(text)
+            self._call_guard.heard_caller(text)
         except Exception as exc:
             self._price_check_failed(exc)
 
@@ -376,6 +440,26 @@ class CallSession:
         except Exception as exc:
             self._price_check_failed(exc)
 
+    def _record_error(self, label: str) -> None:
+        logger.warning("call %s: %s", self._log.call_id, label)
+        if label not in self._log.errors:
+            self._log.errors.append(label)
+
+    def _reconcile_after_tools(self, final: bool = False) -> None:
+        self._to_correct = [
+            m for m in self._to_correct if not (m.unverified and self._prices.allows(m.rupees))
+        ]
+        self._guard_notes = [
+            v for v in self._guard_notes if not self._call_guard.is_resolved(v.kind)
+        ]
+        current = asyncio.current_task()
+        active_other_tools = any(t is not current and not t.done() for t in self._tool_tasks)
+        if final or not active_other_tools:
+            if any(m.unverified for m in self._to_correct):
+                self._record_error(UNVERIFIED_PRICE_ERROR)
+            for violation in self._guard_notes:
+                self._record_error(violation.error_code)
+
     def _check_prices(self, sentence: str) -> None:
         # Said right since: nothing left to correct.
         self._to_correct = [
@@ -384,14 +468,19 @@ class CallSession:
             if m.rupees is None or not self._prices.states(sentence, m.rupees)
         ]
         found = self._prices.check(sentence)
-        if not found:
-            return
-        logger.warning("call %s: %s", self._log.call_id, PRICE_ERROR)
-        if PRICE_ERROR not in self._log.errors:
-            self._log.errors.append(PRICE_ERROR)
-        waiting = {(m.property_name, m.rupees) for m in self._to_correct}
-        if (found.property_name, found.rupees) not in waiting:
-            self._to_correct.append(found)
+        if found:
+            error_label = UNVERIFIED_PRICE_ERROR if found.unverified else PRICE_ERROR
+            waiting = {(m.property_name, m.rupees, m.unverified) for m in self._to_correct}
+            if (found.property_name, found.rupees, found.unverified) not in waiting:
+                self._to_correct.append(found)
+            if not self._tool_tasks or not found.unverified:
+                self._record_error(error_label)
+        violation = self._call_guard.check_sentence(sentence)
+        if violation:
+            if violation.kind not in {v.kind for v in self._guard_notes}:
+                self._guard_notes.append(violation)
+            if not self._tool_tasks:
+                self._record_error(violation.error_code)
 
     def _price_check_failed(self, exc: Exception) -> None:
         logger.error("call %s: price check failed (%s)", self._log.call_id, type(exc).__name__)
@@ -406,22 +495,29 @@ class CallSession:
         if self._calm_since is None:
             self._calm_since = now
         if (
-            not self._to_correct
+            (not self._to_correct and not self._guard_notes)
             or self._sentence
             or now - self._calm_since < CORRECT_AFTER_S
             or self._cut_off_at is not None
             or self._hangup_requested_at is not None
             or self._corrections >= MAX_CORRECTIONS
-            or not self._provider.capabilities.emits_interrupted
+            or not self._provider.capabilities.supports_instructions
         ):
             return
-        wrong = self._to_correct.pop(0)
-        if wrong.price:
-            name = wrong.property_name or "the property"
-            instruction = CORRECT_ONE.format(name=name, price=wrong.price)
+        if self._to_correct:
+            wrong = self._to_correct.pop(0)
+            if wrong.unverified:
+                instruction = CORRECT_UNVERIFIED_PRICE
+            elif wrong.price:
+                name = wrong.property_name or "the property"
+                instruction = CORRECT_ONE.format(name=name, price=wrong.price)
+            else:
+                listed = [
+                    f"{name or 'property'}: {price}" for name, price in self._prices.trusted()
+                ]
+                instruction = CORRECT_LIST.format(prices="; ".join(listed[-6:]))
         else:
-            listed = [f"{name or 'property'}: {price}" for name, price in self._prices.trusted()]
-            instruction = CORRECT_LIST.format(prices="; ".join(listed[-6:]))
+            instruction = self._guard_notes.pop(0).instruction
         self._corrections += 1
         self._calm_since = None
         await self._provider.send_instruction(instruction)
@@ -460,6 +556,8 @@ class CallSession:
         )
         try:
             self._prices.learn(result)
+            self._call_guard.record_tool(call.name, call.arguments, result)
+            self._reconcile_after_tools()
         except Exception as exc:
             self._price_check_failed(exc)
         try:
@@ -483,15 +581,19 @@ class CallSession:
                 quiet = self._quiet_since is not None and now - self._quiet_since >= END_QUIET_S
                 if quiet or now - self._hangup_requested_at >= END_DRAIN_S:
                     return self._end("agent_ended")
-            if self._cut_off_at is not None and self.pacer.is_speaking:
+            if self._cut_off_at is not None and (self.pacer.is_speaking or self._tool_tasks):
                 self._cut_off_at = now
+            wait_s = CHECK_IN_AFTER_S if self._cut_off_by_sound else RESUME_AFTER_S
             if (
                 self._cut_off_at is not None
                 and not self._vad.speaking
-                and now - self._cut_off_at >= RESUME_AFTER_S
+                and now - self._cut_off_at >= wait_s
             ):
                 self._cut_off_at = None
-                await self._provider.send_instruction(RESUME_INSTRUCTION)
+                if self._provider.capabilities.supports_instructions:
+                    await self._provider.send_instruction(
+                        CHECK_IN_INSTRUCTION if self._cut_off_by_sound else RESUME_INSTRUCTION
+                    )
             await self._disclose(now)
             await self._correct_price(now)
             await asyncio.sleep(TICK_S)
@@ -506,16 +608,19 @@ class CallSession:
         if self._silent_since is None:
             self._silent_since = now
         recorded = self._recorder is not None
-        if SAYS_AI.search(self._intro) and (not recorded or SAYS_RECORDED.search(self._intro)):
-            self._disclosed = True
+        if self._has_disclosure():
+            # Its audio may still be on the way.
+            if self._intro_played() or now - self._silent_since >= DISCLOSE_AFTER_S:
+                self._disclosed = True
         elif (
             now - self._silent_since >= DISCLOSE_AFTER_S
             and self._disclose_tries < DISCLOSE_TRIES
             and self._hangup_requested_at is None
-            and self._provider.capabilities.emits_interrupted
+            and self._provider.capabilities.supports_instructions
         ):
             self._disclose_tries += 1
             self._intro = ""
+            self._intro_from_ms = self.pacer.played_ms
             self._silent_since = None
             also = " and that this call is recorded" if recorded else ""
             await self._provider.send_instruction(DISCLOSE_INSTRUCTION.format(recorded=also))
@@ -536,6 +641,7 @@ class CallSession:
             await asyncio.wait([events], timeout=DRAIN_EVENTS_S)
             await _cancel([events])
         self._finish_sentence()
+        self._reconcile_after_tools(final=True)
         await self._store_outcome(self.end_reason or "error")
 
     async def _store_outcome(self, end_reason: str) -> None:

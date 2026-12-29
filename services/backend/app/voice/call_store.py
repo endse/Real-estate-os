@@ -173,6 +173,49 @@ async def open_browser_call(
     return OpenedCall(org_id, call.id, lead_id, lead_id, context)
 
 
+async def _upcoming_visits(
+    connection: AsyncConnection, org_id: UUID, lead_id: UUID, now: datetime
+) -> list[dict[str, str]]:
+    result = await connection.execute(
+        text(
+            "SELECT p.name, v.starts_at, v.reference FROM visits v"
+            " JOIN properties p ON p.id = v.property_id"
+            " WHERE v.org_id = :org AND v.lead_id = :lead AND v.status = 'booked'"
+            " AND v.starts_at > :now ORDER BY v.starts_at, v.id LIMIT 5"
+        ),
+        {"org": org_id, "lead": lead_id, "now": now},
+    )
+    zone = await visits.org_timezone(connection, org_id)
+    return [
+        {
+            "property": row.name,
+            "time": spoken_time(row.starts_at.astimezone(zone)),
+            "reference": row.reference,
+        }
+        for row in result
+    ]
+
+
+async def _last_summary(connection: AsyncConnection, org_id: UUID, lead_id: UUID) -> str | None:
+    row = (
+        await connection.execute(
+            text(
+                "SELECT s.summary, s.next_step FROM call_summaries s"
+                " JOIN calls c ON c.org_id = s.org_id AND c.id = s.call_id"
+                " WHERE s.org_id = :org AND c.lead_id = :lead AND s.status = 'done'"
+                " ORDER BY c.started_at DESC, c.id DESC LIMIT 1"
+            ),
+            {"org": org_id, "lead": lead_id},
+        )
+    ).one_or_none()
+    if row is None or not (row.summary or "").strip():
+        return None
+    parts = [row.summary.strip()]
+    if (row.next_step or "").strip():
+        parts.append(f"Next step: {row.next_step.strip()}")
+    return " ".join(parts)[:350]
+
+
 async def _context(
     connection: AsyncConnection,
     org_id: UUID,
@@ -186,40 +229,55 @@ async def _context(
         {"org": org_id},
     )
     org = result.one()
-    known = {}
+    city_rows = await connection.scalars(
+        text(
+            "SELECT DISTINCT city FROM properties"
+            " WHERE org_id = :org AND published AND available ORDER BY city"
+        ),
+        {"org": org_id},
+    )
+    cities = tuple(city.strip() for city in city_rows if city and city.strip())
+    local = now.astimezone(ZoneInfo(org.timezone))
+    known: dict[str, Any] = {}
+    booked: list[dict[str, str]] = []
+    summary: str | None = None
     if lead:
         known = {name: v for name in _KNOWN_FIELDS if (v := getattr(lead, name)) is not None}
-    local = now.astimezone(ZoneInfo(org.timezone))
-    return CallContext(org.agent_name, org.name, local, known, outbound)
+        booked = await _upcoming_visits(connection, org_id, lead.id, local)
+        summary = await _last_summary(connection, org_id, lead.id)
+    return CallContext(
+        org.agent_name,
+        org.name,
+        local,
+        known,
+        outbound,
+        visits=booked,
+        last_summary=summary,
+        available_cities=cities,
+    )
 
 
 async def _followup_context(
     connection: AsyncConnection, org_id: UUID, callback: callbacks.Locked, context: CallContext
 ) -> CallContext:
-    """Why we are ringing, and the visits they have coming up."""
+    """Why we are ringing for a follow-up callback."""
     purpose = await connection.scalar(
         text("SELECT reason FROM followups WHERE org_id = :org AND id = :id"),
         {"org": org_id, "id": callback.followup_id},
     )
-    result = await connection.execute(
-        text(
-            "SELECT p.name, v.starts_at, v.reference FROM visits v"
-            " JOIN properties p ON p.id = v.property_id"
-            " WHERE v.org_id = :org AND v.lead_id = :lead AND v.status = 'booked'"
-            " AND v.starts_at > :now ORDER BY v.starts_at, v.id LIMIT 5"
-        ),
-        {"org": org_id, "lead": callback.lead_id, "now": context.now},
+    return replace(context, purpose=purpose)
+
+
+async def _enquiry_context(
+    connection: AsyncConnection, org_id: UUID, callback: callbacks.Locked, context: CallContext
+) -> CallContext:
+    """What the caller wrote in the enquiry form, if anything."""
+    message = await connection.scalar(
+        text("SELECT message FROM enquiries WHERE org_id = :org AND id = :id"),
+        {"org": org_id, "id": callback.enquiry_id},
     )
-    zone = await visits.org_timezone(connection, org_id)
-    booked = [
-        {
-            "property": row.name,
-            "time": spoken_time(row.starts_at.astimezone(zone)),
-            "reference": row.reference,
-        }
-        for row in result
-    ]
-    return replace(context, purpose=purpose, visits=booked)
+    cleaned = (message or "").strip()[:400] or None
+    return replace(context, enquiry_message=cleaned)
 
 
 async def open_callback_call(
@@ -277,6 +335,8 @@ async def open_callback_call(
         context = await _context(connection, org_id, lead, now, outbound=True)
         if callback.followup_id:
             context = await _followup_context(connection, org_id, callback, context)
+        elif callback.enquiry_id:
+            context = await _enquiry_context(connection, org_id, callback, context)
     return OpenedCall(org_id, call.id, lead.id, lead.id, context)
 
 
