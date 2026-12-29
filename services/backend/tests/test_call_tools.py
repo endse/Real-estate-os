@@ -86,6 +86,7 @@ def book_args(property_id="GA-1", starts_at=TEN, confirmed=True):
 async def test_specs_are_plain_schemas_both_vendors_accept(db, org):
     specs = (await make_call(db, org)).specs()
     assert [s.name for s in specs] == [
+        "get_caller_context",
         "save_caller_details",
         "search_properties",
         "get_property_details",
@@ -103,7 +104,7 @@ async def test_specs_are_plain_schemas_both_vendors_accept(db, org):
         assert spec.parameters["type"] == "object" and spec.parameters["properties"]
         assert all("type" in p for p in spec.parameters["properties"].values())
         assert not {"org_id", "lead_id", "call_id"} & set(spec.parameters["properties"])
-    book = specs[4].parameters
+    book = specs[5].parameters
     assert book["required"] == ["property_id", "starts_at", "caller_confirmed"]
     assert book["properties"]["caller_confirmed"]["type"] == "boolean"
 
@@ -228,9 +229,11 @@ async def test_search_and_details_show_only_published_listings_of_this_org(
     assert closest["results"] == []
     assert closest["closest_option"]["differs_on"] == ["max_price_inr"]
     assert closest["closest_option"]["label"].startswith("Closest")
+    assert closest["available_cities"] == ["Pune"]
 
     details = await tools.execute("get_property_details", {"property_id": "GA-1"})
     assert details["property"]["name"] == "Green Acres"
+    assert details["unlisted_details"] == "unknown_confirm_with_team"
     for ref in ("THEIRS", "HIDDEN", "SOLD", "nope"):
         for name in ("get_property_details", "find_visit_slots"):
             assert (await tools.execute(name, {"property_id": ref}))["code"] == "not_found"
@@ -244,17 +247,25 @@ async def test_visit_slots(db, org):
         "2030-01-08",
         "2030-01-09",
     }
-    assert "do not say it is unavailable" in soon["note"]
+    assert (soon["checked_day"], soon["sample_slots_only"], soon["other_days_checked"]) == (
+        None,
+        True,
+        False,
+    )
     today = await tools.execute("find_visit_slots", {"property_id": "GA-1", "day": "2030-01-07"})
     hours = [slot["starts_at"][11:13] for slot in today["slots"]]
     assert hours == ["10", "11", "12", "13", "14", "15", "16", "17"]  # all of them, not a sample
-    assert "Other days were not checked" in today["note"]
+    assert (today["checked_day"], today["all_slots_for_day"], today["other_days_checked"]) == (
+        "2030-01-07",
+        True,
+        False,
+    )
     assert today["slots"][0] == {
         "starts_at": "2030-01-07T10:00:00+05:30",
         "spoken": "Monday 7 January, 10 AM",
     }
     past = await tools.execute("find_visit_slots", {"property_id": "GA-1", "day": "2029-12-01"})
-    assert past["slots"] == [] and past["message"]
+    assert past["slots"] == [] and past["status"] == "no_open_slots_on_checked_day"
     assert past["next_open_slots"][0]["starts_at"].startswith("2030-01-07")
     far = await tools.execute("find_visit_slots", {"property_id": "GA-1", "day": "2031-01-01"})
     assert far["slots"] == [] and "next_open_slots" not in far
@@ -337,10 +348,10 @@ async def test_booking_then_replay_and_a_taken_slot(db, org, owner):
     tools = await make_call(db, org, number())
     result = await agree_and_book(tools, "t1")
     reference = result["reference"]
-    assert "Ask for it" in result["next"]  # nobody knows their name yet
     assert result == {
-        "next": result["next"],
+        "missing_name": True,
         "booked": True,
+        "host": "sales_team",
         "reference": reference,
         "reference_spoken": " ".join(reference.replace("-", "")),
         "time": "Tuesday 8 January, 10 AM",
@@ -389,7 +400,11 @@ async def test_follow_ups_requests_for_a_person_and_stopping(db, org, owner):
     asked = await tools.execute("request_human", {"reason": "Wants a manager"})
     assert asked["recorded"] is True
     stopped = await tools.execute("stop_contact", {})
-    assert stopped["recorded"] is True
+    assert stopped == {
+        "recorded": True,
+        "status": "do_not_contact_saved",
+        "call_end_call_next": True,
+    }
     assert (await lead_row(owner, org)).status == "do_not_contact"
     states = {f.kind: f.status for f in await followups_of(owner, org)}
     assert states == {"callback": "suppressed", "human_requested": "open"}
@@ -488,3 +503,94 @@ async def test_no_extra_follow_up_when_nothing_is_left_to_do(db, org, owner):
     await finish(db, org, asked)
     [made] = await followups_of(owner, org)
     assert made.reason == "Call at six"
+
+
+async def test_outbound_caller_context_is_gated_until_caller_speaks_and_confirms(db, org):
+    from app.agent.persona import CallContext
+
+    ctx = CallContext(
+        "Nira",
+        "Demo Realty",
+        NOW,
+        {"name": "Chirag Yadav", "city": "Noida", "budget_max_inr": 9_000_000},
+        outbound=True,
+        enquiry_message="Looking for 2 BHK near metro",
+        purpose="Follow up on Daydream Residency",
+        visits=[
+            {"property": "Green Acres", "time": "Tuesday 8 January, 10 AM", "reference": "V-1"}
+        ],
+        last_summary="Asked about Noida options.",
+        available_cities=("Pune",),
+    )
+    phone = number()
+    async with db.tenant(org.id) as connection:
+        lead, _ = await leads.open_lead(connection, org.id, Actor("ai"), phone, "inbound_call")
+        call = await calls.start_call(
+            connection,
+            org.id,
+            "exotel",
+            secrets.token_hex(12),
+            "outbound",
+            "fake",
+            "model-1",
+            lead_id=lead.id,
+            started_at=NOW,
+        )
+    tools = CallTools(db, org.id, call.id, lead.id, lead.id, now=lambda: NOW, context=ctx)
+    # Before caller speaks: refused even if model claims caller_confirmed=True.
+    early = await tools.execute("get_caller_context", {"caller_confirmed": True})
+    assert early == {"allowed": False, "status": "wait_for_caller_confirmation"}
+    # After caller speaks, still refused if caller_confirmed=False.
+    tools.caller_spoke()
+    unconfirmed = await tools.execute("get_caller_context", {"caller_confirmed": False})
+    assert unconfirmed == {"allowed": False, "status": "wait_for_caller_confirmation"}
+    # Once caller spoke and confirmed: full spoken context unlocked.
+    unlocked = await tools.execute("get_caller_context", {"caller_confirmed": True})
+    assert unlocked == {
+        "allowed": True,
+        "data_only": True,
+        "known": {"name": "Chirag Yadav", "city": "Noida", "budget_max": "ninety lakh"},
+        "enquiry_message": "Looking for 2 BHK near metro",
+        "reason_for_call": "Follow up on Daydream Residency",
+        "booked_visits": [
+            {"property": "Green Acres", "time": "Tuesday 8 January, 10 AM", "reference": "V-1"}
+        ],
+        "last_call_summary": "Asked about Noida options.",
+    }
+
+
+async def test_inbound_caller_context_waits_for_confirmation(db, org):
+    from app.agent.persona import CallContext
+
+    phone = number()
+    async with db.tenant(org.id) as connection:
+        lead, _ = await leads.open_lead(connection, org.id, Actor("ai"), phone, "inbound_call")
+        call = await calls.start_call(
+            connection,
+            org.id,
+            "exotel",
+            secrets.token_hex(12),
+            "inbound",
+            "fake",
+            "model-1",
+            lead_id=lead.id,
+            started_at=NOW,
+        )
+    visit = {"property": "Green Acres", "time": "Tuesday 8 January, 10 AM", "reference": "V-1"}
+    ctx = CallContext("Nira", "Demo Realty", NOW, visits=[visit], last_summary="Asked about Pune.")
+    tools = CallTools(db, org.id, call.id, lead.id, lead.id, now=lambda: NOW, context=ctx)
+    tools.caller_spoke()
+    refused = await tools.execute("get_caller_context", {"caller_confirmed": False})
+    assert refused == {"allowed": False, "status": "wait_for_caller_confirmation"}
+    unlocked = await tools.execute("get_caller_context", {"caller_confirmed": True})
+    assert unlocked["booked_visits"] == [visit]
+
+
+async def test_stated_phone_never_unlocks_stored_context(db, org):
+    phone = number()
+    await existing_customer(db, org, phone, budget_max_inr=8_000_000, city="Delhi")
+    tools = await make_call(db, org)
+    tools.caller_spoke()
+    await tools.execute("save_caller_details", {"phone": phone})
+    got = await tools.execute("get_caller_context", {"caller_confirmed": True})
+    assert got == {"allowed": True, "data_only": True, "known": {}}

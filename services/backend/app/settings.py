@@ -30,10 +30,11 @@ class Settings(BaseSettings):
     gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Sulafat"
     gemini_live_language: str = "hi-IN"
-    gemini_live_silence_ms: int = 500
-    # LOW start misses short answers such as "haan". The session ignores cut-offs with no speech.
+    gemini_live_silence_ms: int = 800
+    # HIGH start catches short answers like "haan"; LOW end lets callers pause mid-sentence.
     gemini_live_start_sensitivity: Literal["LOW", "HIGH"] = "HIGH"
-    gemini_live_end_sensitivity: Literal["LOW", "HIGH"] = "HIGH"
+    gemini_live_end_sensitivity: Literal["LOW", "HIGH"] = "LOW"
+    gemini_live_temperature: float = 0.4
 
     # Exotel sends these as HTTP Basic auth. Calls are refused while they are unset.
     exotel_ws_user: str | None = None
@@ -77,6 +78,13 @@ class Settings(BaseSettings):
     # Every call is recorded, and the caller is told so in the greeting.
     record_calls: bool = True
     data_dir: str = "var"
+
+    @field_validator("gemini_live_temperature")
+    @classmethod
+    def _temperature(cls, value: float) -> float:
+        if not 0.0 <= value <= 2.0:
+            raise ValueError("GEMINI_LIVE_TEMPERATURE must be between 0.0 and 2.0")
+        return value
 
     @field_validator("browser_call_url")
     @classmethod

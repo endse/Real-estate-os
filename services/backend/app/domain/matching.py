@@ -15,6 +15,42 @@ from app.domain.properties import PROPERTY_COLUMNS, Property
 _ALIASES = {"gurgaon": "gurugram", "bangalore": "bengaluru"}
 _LAKH = 100_000
 _CRORE = 10_000_000
+_ONES = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+    " sixteen seventeen eighteen nineteen"
+).split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def number_words(number: int) -> str:
+    """0 to 9999 in English words, for voice models that misread digits or Hindi number words."""
+    if number < 20:
+        return _ONES[number]
+    if number < 100:
+        tens, ones = divmod(number, 10)
+        return _TENS[tens - 2] + (f"-{_ONES[ones]}" if ones else "")
+    if number < 1000:
+        hundreds, rest = divmod(number, 100)
+        return f"{_ONES[hundreds]} hundred" + (f" {number_words(rest)}" if rest else "")
+    if number < 10000:
+        thousands, rest = divmod(number, 1000)
+        return f"{_ONES[thousands]} thousand" + (f" {number_words(rest)}" if rest else "")
+    return str(number)
+
+
+def price_words(price: str) -> str:
+    """ "72.5 lakh" as "seventy-two point five lakh": voice models misread Hindi numerals."""
+    match = re.fullmatch(r"([0-9]{1,3})(?:\.([0-9]+))? (lakh|crore)", price)
+    if not match:
+        return price
+    whole, decimals, unit = match.groups()
+    point = f" point {' '.join(_ONES[int(d)] for d in decimals)}" if decimals else ""
+    return f"{number_words(int(whole))}{point} {unit}"
+
+
+def format_price_spoken(price_inr: int) -> str:
+    """Whole rupees as English words, e.g. 9_000_000 -> 'ninety lakh'."""
+    return price_words(format_price_inr(price_inr))
 
 
 class SearchQuery(BaseModel):

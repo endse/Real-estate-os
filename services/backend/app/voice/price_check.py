@@ -403,6 +403,8 @@ class Misquote:
     price: str | None
     """The right price in the tool's words, if it is clear which one is meant."""
     rupees: int | None = None
+    unverified: bool = False
+    """True when the agent quoted a property price before any tool returned a price."""
 
 
 @dataclass(frozen=True)
@@ -454,8 +456,23 @@ class PriceCheck:
                 self._prices[name] = [price]  # the latest answer wins
             else:
                 self._prices.setdefault(None, []).append(price)
+        for key in ("budget_min_inr", "budget_max_inr"):
+            val = result.get(key)
+            if type(val) is int and val > 0:
+                self.allow_amount(val)
+        for key in ("budget_min", "budget_max"):
+            val = result.get(key)
+            if isinstance(val, str):
+                self._caller.update(a.rupees for a in spoken_amounts(val))
         for value in result.values():
             self.learn(value)
+
+    def allow_amount(self, rupees: int) -> None:
+        if type(rupees) is int and rupees > 0:
+            self._caller.add(rupees)
+
+    def allows(self, rupees: int | None) -> bool:
+        return rupees is not None and self._allowed(rupees)
 
     def heard(self, text: str) -> None:
         """Caller words, which may be fragments."""
@@ -497,12 +514,18 @@ class PriceCheck:
         return any(_close(amount, abs(a - b)) for a in known for b in others if a != b)
 
     def _check_sentence(self, sentence: str, named: list[str]) -> Misquote | None:
-        if not self._prices:
-            return None
         amounts = spoken_amounts(sentence)
         for amount in amounts:
             if self._allowed(amount.rupees) or not _quotes_a_price(sentence, amount, bool(named)):
                 continue
+            if not self._prices:
+                return Misquote(
+                    sentence[amount.start : amount.end],
+                    None,
+                    None,
+                    amount.rupees,
+                    unverified=True,
+                )
             names = named or self._named_before
             name = names[0] if len(names) == 1 else None
             if name:

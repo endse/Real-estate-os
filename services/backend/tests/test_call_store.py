@@ -86,6 +86,80 @@ async def test_a_caller_becomes_a_lead_and_known_has_only_what_may_be_said(db, m
     assert [c.lead_id for c in stored] == [first.lead_id] * 2
 
 
+async def test_returning_caller_gets_cities_visits_and_last_summary(db, make_org, owner):
+    from datetime import timedelta
+
+    from fakes import add_property
+
+    org = await make_org()
+    await add_property(owner, org, "GA-1", city="Pune")
+    await add_property(owner, org, "NOI-1", city="Noida")
+    await add_property(owner, org, "SOLD-1", city="Mumbai", available=False)
+    first = await open_call(db, start(org))
+    await call_store.save_call(db, first, "caller_hangup", {}, None, [("caller", "hi", 1)])
+    await rows(
+        owner,
+        "UPDATE call_summaries SET status = 'done', summary = 'Asked for 2 BHK in Noida.',"
+        " next_step = 'Share options' WHERE call_id = :c",
+        c=first.call_id,
+    )
+    await rows(
+        owner,
+        "INSERT INTO visits (org_id, lead_id, property_id, assigned_user_id, starts_at,"
+        " ends_at, status, reference, idempotency_key)"
+        " SELECT :o, :l, id, :u, :s, :e, 'booked', 'V-7777', 'k-1'"
+        " FROM properties WHERE org_id = :o AND external_ref = 'GA-1'",
+        o=org.id,
+        l=first.lead_id,
+        u=org.sales_id,
+        s=NOW + timedelta(days=1),
+        e=NOW + timedelta(days=1, hours=1),
+    )
+    second = await open_call(db, start(org))
+    assert second.context.available_cities == ("Noida", "Pune")
+    assert second.context.visits == [
+        {"property": "Green Acres", "time": "Tuesday 8 January, 11 AM", "reference": "V-7777"}
+    ]
+    assert second.context.last_summary == "Asked for 2 BHK in Noida. Next step: Share options"
+
+
+async def test_enquiry_callback_loads_enquiry_message(db, make_org, owner):
+    from callback_helpers import (
+        LIVE,
+        FakeDialler,
+        add_form,
+        approve,
+        clear_leftovers,
+        enable,
+        enquire,
+    )
+    from callback_helpers import NOW as CB_NOW
+
+    from app.worker import CallbackWorker
+
+    await clear_leftovers(owner)
+    org = await make_org()
+    await enable(owner, org)
+    await approve(owner, org)
+    _, form_id = await add_form(owner, org)
+    await enquire(db, org, form_id, CALLER, message="Need 3 BHK near metro", now=CB_NOW)
+    dialler = FakeDialler()
+    work = CallbackWorker(db, dialler, LIVE, 900, now=lambda: CB_NOW)
+    assert await work.dial_once()
+    ((_, _, token),) = dialler.placed
+    opened = await call_store.open_callback_call(
+        db,
+        start(org),
+        token=token,
+        telephony_provider="exotel",
+        voice_provider="fake",
+        voice_model="m",
+        now=CB_NOW,
+    )
+    assert opened.context.outbound is True
+    assert opened.context.enquiry_message == "Need 3 BHK near metro"
+
+
 @pytest.mark.parametrize("caller", ["", "Anonymous", "+911"])
 async def test_a_withheld_caller_has_no_lead(db, make_org, owner, caller):
     org = await make_org()

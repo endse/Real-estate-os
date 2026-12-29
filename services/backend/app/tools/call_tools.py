@@ -6,7 +6,6 @@ backend and never read from arguments.
 
 import asyncio
 import logging
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -16,8 +15,10 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, ValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.agent.persona import CallContext, spoken_known
 from app.db import Database
 from app.domain import calls, followups, leads, matching, properties, visits
 from app.domain.common import Actor, DomainError
@@ -52,6 +53,12 @@ _PRIVATE_REFUSALS = {
     "invalid_budget": "That budget could not be saved. The team will confirm.",
 }
 _ISO_HELP = "ISO 8601 with offset, such as 2026-12-28T11:00:00+05:30."
+
+
+class ContextArgs(ToolArgs):
+    caller_confirmed: StrictBool = Field(
+        description="True only after the caller confirmed who they are or that they enquired."
+    )
 
 
 class SaveArgs(ToolArgs):
@@ -108,6 +115,11 @@ class StopArgs(ToolArgs):
 
 
 _TOOLS: dict[str, tuple[type[ToolArgs], str]] = {
+    "get_caller_context": (
+        ContextArgs,
+        "Get verified caller details, enquiry message, follow-up reason, booked visits, and last"
+        " call summary after the caller confirms identity or enquiry.",
+    ),
     "save_caller_details": (
         SaveArgs,
         "Save the caller's name and what they want. Send only what they actually said.",
@@ -166,32 +178,13 @@ def spoken_time(moment: datetime) -> str:
     return f"{moment:%A} {moment.day} {moment:%B}, {clock} {half}"
 
 
-_ONES = (
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
-    " sixteen seventeen eighteen nineteen"
-).split()
-_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_price_words = matching.price_words
 
 
-def _words(number: int) -> str:
-    """0 to 999 in English words."""
-    if number < 20:
-        return _ONES[number]
-    if number < 100:
-        tens, ones = divmod(number, 10)
-        return _TENS[tens - 2] + (f"-{_ONES[ones]}" if ones else "")
-    hundreds, rest = divmod(number, 100)
-    return f"{_ONES[hundreds]} hundred" + (f" {_words(rest)}" if rest else "")
-
-
-def _price_words(price: str) -> str:
-    """ "72.5 lakh" as "seventy-two point five lakh": voice models misread Hindi numerals."""
-    match = re.fullmatch(r"([0-9]{1,3})(?:\.([0-9]+))? (lakh|crore)", price)
-    if not match:
-        return price
-    whole, decimals, unit = match.groups()
-    point = f" point {' '.join(_ONES[int(d)] for d in decimals)}" if decimals else ""
-    return f"{_words(int(whole))}{point} {unit}"
+def _area_words(sqft: int | None) -> str | None:
+    if sqft is None or sqft <= 0:
+        return None
+    return f"{matching.number_words(sqft)} square feet"
 
 
 def _moment(value: str) -> datetime:
@@ -206,7 +199,7 @@ def _moment(value: str) -> datetime:
 
 
 def _listing(item: properties.Property, price_spoken: str, price_verified: bool) -> dict:
-    return {
+    listing: dict[str, Any] = {
         "property_id": item.external_ref,
         "name": item.name,
         "city": item.city,
@@ -219,6 +212,9 @@ def _listing(item: properties.Property, price_spoken: str, price_verified: bool)
         "possession": item.possession,
         "amenities": list(item.amenities),
     }
+    if area_spoken := _area_words(item.carpet_area_sqft):
+        listing["carpet_area_spoken"] = area_spoken
+    return listing
 
 
 def _match(match: matching.Match) -> dict:
@@ -242,6 +238,7 @@ class CallTools:
         caller_lead_id: UUID | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         outbound_mode: str = "off",
+        context: CallContext | None = None,
     ) -> None:
         """`caller_lead_id` is the lead found by caller ID, if any. AI calls are offered only
         when `outbound_mode`, the server's, is not "off"."""
@@ -251,6 +248,7 @@ class CallTools:
         self._caller_lead = caller_lead_id
         self._now = now
         self._mode = outbound_mode
+        self._context = context
         self._actor = Actor("ai", call_id=call_id)
         self._state = _State(lead_id)
         # Parallel tool calls must see a lead attached by an earlier one.
@@ -361,6 +359,28 @@ class CallTools:
             due,
         )
 
+    async def _get_caller_context(
+        self, connection: AsyncConnection, state: _State, args: ContextArgs
+    ) -> dict:
+        ctx = self._context
+        # Never disclose stored data for an unverified self-stated phone number.
+        if ctx is None or (self._caller_lead is None and not ctx.outbound):
+            return {"allowed": True, "data_only": True, "known": {}}
+        if not args.caller_confirmed or self._caller_turns == 0:
+            return {"allowed": False, "status": "wait_for_caller_confirmation"}
+        payload: dict[str, Any] = {"allowed": True, "data_only": True}
+        if ctx.known:
+            payload["known"] = spoken_known(ctx.known)
+        if ctx.enquiry_message:
+            payload["enquiry_message"] = ctx.enquiry_message
+        if ctx.purpose:
+            payload["reason_for_call"] = ctx.purpose
+        if ctx.visits:
+            payload["booked_visits"] = list(ctx.visits)
+        if ctx.last_summary:
+            payload["last_call_summary"] = ctx.last_summary
+        return payload
+
     async def _save_caller_details(
         self, connection: AsyncConnection, state: _State, args: SaveArgs
     ) -> dict:
@@ -456,6 +476,19 @@ class CallTools:
                 "label": "Closest option, not an exact match.",
                 "differs_on": found.closest.differs_on,
             }
+        if not found.results:
+            cities = list(self._context.available_cities) if self._context else []
+            if not cities:
+                rows = await connection.scalars(
+                    text(
+                        "SELECT DISTINCT city FROM properties"
+                        " WHERE org_id = :org AND published AND available ORDER BY city"
+                    ),
+                    {"org": self._org},
+                )
+                cities = [c.strip() for c in rows if c and c.strip()]
+            if cities:
+                result["available_cities"] = cities
         return result
 
     async def _fill_blanks(
@@ -498,7 +531,10 @@ class CallTools:
         item = await properties.get_listing(connection, self._org, args.property_id)
         fresh = await properties.price_is_fresh(connection, self._org, item, self._now())
         price = matching.format_price_inr(item.price_inr)
-        return {"property": _listing(item, price, fresh)}
+        return {
+            "property": _listing(item, price, fresh),
+            "unlisted_details": "unknown_confirm_with_team",
+        }
 
     async def _find_visit_slots(
         self, connection: AsyncConnection, state: _State, args: SlotArgs
@@ -517,24 +553,35 @@ class CallTools:
             )
             return _slots(found)
 
-        # Each answer says what was looked at. Without that the model takes a time that is not
-        # listed for one that is not free.
+        # Structured scope fields stop the model from treating an unchecked day as unavailable.
         day = named or today
         if named:
             slots = await open_from(day, 1, DAY_SLOT_LIMIT)
-            note = "Every open time that day. Other days were not checked."
+            scope: dict[str, Any] = {
+                "checked_day": day.isoformat(),
+                "all_slots_for_day": True,
+                "other_days_checked": False,
+            }
         else:
             slots = await open_from(day, SLOT_DAYS)
-            note = (
-                "Only some of the open times. If the caller wants another day or time, do not say"
-                " it is unavailable: call this again with that day."
-            )
+            if not slots:
+                slots = await open_from(day, visits.MAX_AHEAD.days)
+            scope = {
+                "checked_day": None,
+                "sample_slots_only": True,
+                "other_days_checked": False,
+            }
         if slots:
-            return {"slots": slots, "note": note}
-        result: dict[str, Any] = {"slots": [], "message": "No visit times are open that day."}
-        later = await open_from(max(day + timedelta(days=1), today), visits.MAX_AHEAD.days)
-        if later:
-            result["next_open_slots"] = later
+            return {"slots": slots, **scope}
+        result: dict[str, Any] = {
+            "slots": [],
+            **scope,
+            "status": "no_open_slots_on_checked_day" if named else "no_open_slots",
+        }
+        if named:
+            later = await open_from(max(day + timedelta(days=1), today), visits.MAX_AHEAD.days)
+            if later:
+                result["next_open_slots"] = later
         return result
 
     async def _book_visit(self, connection: AsyncConnection, state: _State, args: BookArgs) -> dict:
@@ -573,18 +620,18 @@ class CallTools:
             state.to_confirm = (item.id, starts_at, self._caller_turns)
             return {
                 "booked": False,
+                "status": "awaiting_caller_confirmation",
                 "read_back": f"{item.name}, {spoken_time(visit.starts_at)}",
-                "next": "Not booked yet. Read this back, ask for a yes, then stop and listen. Once"
-                " the caller says yes, call book_visit again with the same values.",
             }
         visit = await book()
         if visit.status != "booked":
             raise DomainError("not_booked", "That visit was cancelled. Offer another time.")
         lead = await leads.get_lead(connection, self._org, lead_id)
-        ask = {} if lead.name else {"next": "Their name is missing. Ask for it now and save it."}
+        ask = {"missing_name": True} if not lead.name else {}
         return {
             **ask,
             "booked": True,
+            "host": "sales_team",
             "reference": visit.reference,
             "reference_spoken": " ".join(c for c in visit.reference if c.isalnum()),
             "time": spoken_time(visit.starts_at),
@@ -665,7 +712,7 @@ class CallTools:
             args.reason,
             self._now(),
         )
-        return {"recorded": True, "note": "The team will get the request. Nobody is transferred."}
+        return {"recorded": True, "status": "team_notified", "transferred": False}
 
     async def _stop_contact(
         self, connection: AsyncConnection, state: _State, args: StopArgs
@@ -676,8 +723,8 @@ class CallTools:
         )
         return {
             "recorded": True,
-            "note": "For you only, never read out. If you have said they will not be called again,"
-            " only say goodbye now, in the language they speak.",
+            "status": "do_not_contact_saved",
+            "call_end_call_next": True,
         }
 
     async def _end_call(

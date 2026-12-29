@@ -18,16 +18,18 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class SessionConfig:
-    live_instructions: str  # how to talk
-    backend_instructions: str  # how to use tools; single-model providers append this
+    live_instructions: str  # how to talk (dual-model providers)
+    backend_instructions: str  # how to use tools (dual-model providers)
     greeting_instruction: str
     tools: list[ToolSpec] = field(default_factory=list)
+    single_model_instructions: str = ""  # cohesive prompt for single-model providers
 
 
 @dataclass(frozen=True)
 class Capabilities:
     full_duplex: bool  # can listen while speaking
     emits_interrupted: bool  # tells us when to drop queued audio
+    supports_instructions: bool = False  # accepts mid-call send_instruction()
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,7 @@ class VoiceProvider(Protocol):
         """Yield until the session ends. The last event is always Closed."""
 
     async def send_instruction(self, text: str) -> None:
-        """Prompt the agent to speak. Only called if capabilities.emits_interrupted."""
+        """Prompt the agent to speak. Only called if capabilities.supports_instructions."""
 
     async def send_tool_result(self, call_id: str, result: dict[str, Any]) -> None: ...
 

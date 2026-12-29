@@ -515,3 +515,143 @@ async def test_a_broken_price_check_does_not_affect_the_call(tmp_path, monkeypat
         assert not call.task.done()
         call.ws.disconnect()
         await assert_clean(call, "caller_hangup")
+
+
+async def test_a_finished_intro_is_not_repeated_after_a_later_barge_in(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=True) as call:
+        await call.agent(base.AudioOut(voice(3000)))
+        await call.agent(
+            base.Transcript("agent", "Main Nira hoon, AI assistant, call record ho rahi hai.")
+        )
+        # Let the greeting finish playing before the caller starts talking.
+        for _ in range(35):
+            call.clock.advance(0.1)
+            await settle()
+        await call.caller(voice(400))
+        await call.agent(base.Interrupted())
+        await call.agent(base.Transcript("caller", "Hello"))
+        await call.caller(silence(400))
+        await call.agent(base.Transcript("agent", "Boliye, kaise help karoon?"))
+        await pass_time(call, 2)
+        assert call.provider.instructions == []
+
+
+async def test_an_intro_whose_audio_had_not_arrived_is_given_again(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=True) as call:
+        await call.agent(
+            base.Transcript("agent", "Main Nira hoon, AI assistant, call record ho rahi hai.")
+        )
+        await call.agent(base.AudioOut(voice(300)))
+        await call.caller(voice(400))
+        await call.agent(base.Interrupted())
+        assert not call.session._disclosed
+        await call.agent(base.Transcript("caller", "Hello"))
+        await call.caller(silence(400))
+        await call.agent(base.Transcript("agent", "Boliye, kaise help karoon?"))
+        await pass_time(call, 2)
+        assert "full introduction" in call.provider.instructions[0]
+
+
+async def test_a_visit_booked_before_the_call_can_be_confirmed(tmp_path):
+    from datetime import datetime
+
+    from app.agent.persona import CallContext
+
+    visit = {"property": "Green Acres", "time": "Tuesday 29 December, 11 AM", "reference": "V-7"}
+    context = CallContext("Nira", "Demo Realty", datetime(2026, 12, 28, 15, 0), visits=[visit])
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(
+        tmp_path, provider, record_calls=False, session_args={"context": context}
+    ) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. "))
+        await call.agent(base.Transcript("agent", "Your visit is booked for Tuesday. "))
+        await pass_time(call, 2)
+        assert call.provider.instructions == []
+    assert call.log()["errors"] == []
+
+
+async def test_an_interruption_without_words_gets_a_neutral_check_in(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. Yeh flat Noida mein"))
+        await call.agent(base.AudioOut(voice(2000)))
+        await call.caller(voice(400) + silence(300))
+        await call.agent(base.Interrupted())
+        # A cough: no transcript follows. Never silence, and never "I was saying".
+        await pass_time(call, 2)
+        assert call.provider.instructions == []
+        await pass_time(call, 2)
+        assert len(call.provider.instructions) == 1
+        assert "ji, boliye?" in call.provider.instructions[0]
+
+
+async def test_an_interruption_with_words_gets_no_check_in(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. Yeh flat Noida mein"))
+        await call.agent(base.AudioOut(voice(2000)))
+        await call.caller(voice(400) + silence(300))
+        await call.agent(base.Interrupted())
+        await call.agent(base.Transcript("caller", "Ek minute"))
+        await pass_time(call, 5)
+        assert call.provider.instructions == []
+
+
+async def test_unverified_price_and_guardrail_violations_are_caught_and_steered(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. "))
+        await call.agent(base.Transcript("agent", "Iski keemat assi lakh hai. "))
+        await pass_time(call, 2)
+        assert len(call.provider.instructions) == 1
+        assert "without checking listings" in call.provider.instructions[0]
+        await call.agent(base.Transcript("agent", "Aapka visit book ho gaya hai. "))
+        await pass_time(call, 2)
+        assert len(call.provider.instructions) == 2
+        assert "book_visit has not confirmed" in call.provider.instructions[1]
+    errors = call.log()["errors"]
+    assert "price quoted without lookup" in errors
+    assert "unconfirmed booking claimed" in errors
+
+
+async def test_inbound_known_budget_does_not_trigger_unverified_price(tmp_path):
+    from datetime import datetime
+
+    from app.agent.persona import CallContext
+
+    context = CallContext(
+        "Nira",
+        "Demo Realty",
+        datetime(2026, 12, 28, 15, 0),
+        {"budget_max_inr": 7_500_000},
+    )
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(
+        tmp_path, provider, record_calls=False, session_args={"context": context}
+    ) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. "))
+        await call.agent(base.Transcript("agent", "Iski keemat seventy-five lakh hai. "))
+        await pass_time(call, 2)
+        assert call.provider.instructions == []
+    assert call.log()["errors"] == []
+
+
+async def test_concurrent_tool_resolving_booking_claim_causes_no_false_alarm(tmp_path):
+    release = asyncio.Event()
+
+    class ConfirmingTools(ToolRegistry):
+        async def execute(self, name, args, tool_call_id=None):
+            await release.wait()
+            return {"booked": True, "reference": "V-1234"}
+
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, ConfirmingTools(), record_calls=False) as call:
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon. "))
+        await call.agent(base.ToolCall("c1", "book_visit", {}))
+        await call.agent(base.Transcript("agent", "Aapka visit book ho gaya hai. "))
+        release.set()
+        await pass_time(call, 2)
+        assert call.provider.instructions == []
+    assert call.log()["errors"] == []
