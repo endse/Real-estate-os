@@ -281,6 +281,19 @@ async def agree_and_book(tools, tool_call_id=None, **changes) -> dict:
     return await tools.execute("book_visit", book_args(**changes), tool_call_id)
 
 
+async def test_a_name_given_before_the_yes_says_that_nothing_is_booked(db, org, owner):
+    tools = await make_call(db, org, number())
+    before = await tools.execute("save_caller_details", {"city": "Noida"})
+    assert "booking" not in before
+    asked = await tools.execute("book_visit", book_args(confirmed=False))
+    tools.caller_spoke()
+    named = await tools.execute("save_caller_details", {"name": "Priya Verma"})
+    assert "NOT booked" in named["booking"] and asked["read_back"] in named["booking"]
+    assert (await tools.execute("book_visit", book_args()))["booked"] is True
+    after = await tools.execute("save_caller_details", {"bhk": 2})
+    assert "booking" not in after
+
+
 async def test_nothing_is_booked_until_the_caller_answers_the_read_back(db, org, owner):
     tools = await make_call(db, org, number())
     tools.caller_spoke()

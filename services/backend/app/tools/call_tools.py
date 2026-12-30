@@ -188,6 +188,8 @@ class _State:
     other_numbers: list[str] = field(default_factory=list)
     kept_fields: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    unbooked: str | None = None
+    """The visit read back but not booked yet, in words."""
     to_confirm: tuple[UUID, datetime, int] | None = None
     """The property and time read back, and how often the caller had spoken by then."""
 
@@ -499,6 +501,12 @@ class CallTools:
                     " The call arranged earlier is now with the team, not you: tell the caller"
                     " the team will call."
                 )
+        if state.unbooked:
+            # Given only a name, the model announced a booking and made up its reference.
+            result["booking"] = (
+                f"NOT booked yet, no reference exists: {state.unbooked}. Ask whether to book"
+                " exactly this and wait for a yes."
+            )
         return result
 
     async def _search_properties(
@@ -608,6 +616,8 @@ class CallTools:
                 "checked_day": None,
                 "sample_slots_only": True,
                 "other_days_checked": False,
+                "note": "Other times may be open too. If the caller names one, check that day"
+                " before you say anything about it.",
             }
         if slots:
             return {"slots": slots, **scope}
@@ -656,15 +666,17 @@ class CallTools:
             finally:
                 await trial.rollback()
             state.to_confirm = (item.id, starts_at, self._caller_turns)
+            state.unbooked = f"{item.name}, {spoken_time(visit.starts_at)}"
             return {
                 "booked": False,
                 "status": "awaiting_caller_confirmation",
-                "read_back": f"{item.name}, {spoken_time(visit.starts_at)}",
+                "read_back": state.unbooked,
                 "next": "Only ask, in the caller's language, whether to book exactly this.",
             }
         visit = await book()
         if visit.status != "booked":
             raise DomainError("not_booked", "That visit was cancelled. Offer another time.")
+        state.unbooked = None
         lead = await leads.get_lead(connection, self._org, lead_id)
         ask = {"missing_name": True} if not lead.name else {}
         return {
