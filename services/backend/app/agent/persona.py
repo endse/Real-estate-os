@@ -11,8 +11,21 @@ from typing import Any
 from app.domain.matching import format_price_spoken
 from app.settings import Settings
 from app.voice.providers.base import SessionConfig, ToolSpec
+from app.voice.sounds import clips_fit
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
+# While the gateway plays "one moment" clips, the agent must not say it too.
+_COVERED = {
+    "wait_single": ", and nothing about checking or waiting: call the tool silently,"
+    " the system covers any wait.",
+    "wait_live": "and do not announce that you are looking: the system covers any wait.",
+}
+_NOT_COVERED = {
+    "wait_single": ". Before a lookup, say in a very few words of your own, in the caller's"
+    " language, that you are looking, then call the tool.",
+    "wait_live": "then say in a very few words of your own, in the caller's language, that you are"
+    " looking.",
+}
 
 
 @dataclass(frozen=True)
@@ -117,6 +130,8 @@ def build_session_config(
                 ", and that this call is recorded" if settings.record_calls else ""
             ),
         }
+
+    values |= _COVERED if settings.wait_sounds and clips_fit(settings) else _NOT_COVERED
 
     def load(name: str) -> str:
         text = (prompt_dir / f"{name}_{version}.md").read_text(encoding="utf-8")

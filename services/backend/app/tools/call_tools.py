@@ -179,6 +179,10 @@ _TOOLS: dict[str, tuple[type[ToolArgs], str]] = {
     ),
 }
 
+# A visit read back but not booked is mentioned only while the caller may still be answering.
+# Counted in stretches of speech, and one answer can have a few.
+UNBOOKED_TURNS = 3
+
 
 @dataclass
 class _State:
@@ -343,6 +347,8 @@ class CallTools:
             self._state = state
             return result
         except DomainError as exc:
+            if name == "book_visit":
+                self._state.unbooked = None  # refused: nothing left to ask about
             message = exc.message
             if state.lead_id != self._caller_lead:
                 message = _PRIVATE_REFUSALS.get(exc.code, message)
@@ -501,17 +507,20 @@ class CallTools:
                     " The call arranged earlier is now with the team, not you: tell the caller"
                     " the team will call."
                 )
-        if state.unbooked:
+        asked = state.to_confirm
+        if state.unbooked and asked and self._caller_turns <= asked[2] + UNBOOKED_TURNS:
             # Given only a name, the model announced a booking and made up its reference.
             result["booking"] = (
-                f"NOT booked yet, no reference exists: {state.unbooked}. Ask whether to book"
-                " exactly this and wait for a yes."
+                f"NOT booked yet, no reference exists: {state.unbooked}. If they"
+                " turned it down, leave it. Otherwise ask whether to book exactly this and wait"
+                " for a yes."
             )
         return result
 
     async def _search_properties(
         self, connection: AsyncConnection, state: _State, args: SearchArgs
     ) -> dict:
+        state.unbooked = None  # the caller has moved on
         query = matching.SearchQuery(**args.model_dump())
         found = await matching.search(connection, self._org, query, self._now())
         await self._fill_blanks(connection, state, args)

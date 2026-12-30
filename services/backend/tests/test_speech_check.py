@@ -66,6 +66,7 @@ def test_the_callers_language():
     assert language_of("mujhe 2 BHK chahiye") == "hi"
     assert language_of("I am looking for a flat in Pune") == "en"
     assert language_of("Noida") is None
+    assert language_of("Is it close to the main road and the metro") == "en"
 
 
 def test_every_kind_of_clip_exists_and_none_is_played_twice_running():

@@ -4,6 +4,7 @@ import json
 import logging
 
 import numpy as np
+import pytest
 
 from app.voice.providers.base import (
     AudioOut,
@@ -312,3 +313,53 @@ async def test_a_note_does_not_prompt_speech_and_a_turn_can_be_ended():
         await provider.end_turn()
         assert await vendor.next() == {"realtimeInput": {"audioStreamEnd": True}}
         await provider.close()
+
+
+def tool_call(ident: str, name: str) -> dict:
+    return {"toolCall": {"functionCalls": [{"id": ident, "name": name, "args": {}}]}}
+
+
+async def test_a_ready_result_does_not_wait_for_an_earlier_slow_search():
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        for _ in range(2):  # setup, greeting
+            await vendor.next()
+        events = provider.events()
+        for ident, name in (("q", "search_properties"), ("h", "request_human")):
+            await vendor.send(tool_call(ident, name))
+            await next_event(events)
+        await provider.send_tool_result("h", {"ok": True})
+        [sent] = (await vendor.next())["toolResponse"]["functionResponses"]
+        assert sent["id"] == "h"
+        await provider.close()
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_a_held_result_that_fails_ends_the_session_and_close_drops_it(monkeypatch, closed):
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        events = provider.events()
+        await vendor.send(tool_call("s", "save_caller_details"))
+        await next_event(events)
+        sends = []
+
+        async def broken(message, ws=None):
+            sends.append(message)
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr(provider, "_send", broken)
+        await provider.send_tool_result("s", {"saved": ["name"]})
+        if closed:
+            await provider.close()
+            await asyncio.sleep(0.3)
+            assert sends == [] and not provider._held
+        else:
+            error = await next_event(events)
+            assert (error.code, error.message, error.fatal) == (
+                "tool_result_failed",
+                "RuntimeError",
+                True,
+            )
+            await provider.close()

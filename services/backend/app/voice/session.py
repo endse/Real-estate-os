@@ -20,7 +20,7 @@ from app.voice.playback import PlaybackPacer
 from app.voice.price_check import Misquote, PriceCheck, split_sentences
 from app.voice.providers import base
 from app.voice.providers.errors import ProviderConnectError
-from app.voice.sounds import SoundPicker, language_of
+from app.voice.sounds import SoundPicker, clips_fit, language_of
 from app.voice.speech_check import Slip, SpeechCheck
 from app.voice.turn_detector import turn_scorer
 from app.voice.turn_end import TurnEnder
@@ -56,8 +56,9 @@ CHECK_IN_INSTRUCTION = (
     " stop and listen."
 )
 # The vendor sometimes never answers a turn, and the caller hears silence. Later than its own
-# longest silence limit (2 s) plus the time it takes to start speaking.
-UNANSWERED_AFTER_S = 3.5
+# longest silence limit (2 s) plus a slow start: the prompt would cut off a reply on its way.
+UNANSWERED_AFTER_S = 5.0
+MAX_CHASES = 3
 UNANSWERED_INSTRUCTION = (
     "[System note, not the caller] The caller spoke and is waiting for you. Answer what they said"
     " last, briefly and in their language. If no words reached you, ask them to say it again."
@@ -196,6 +197,8 @@ class CallSession:
         self._quiet_since: float | None = None
         self._cut_off_at: float | None = None
         self._unanswered_at: float | None = None  # the caller spoke and nothing came back yet
+        self._words_waiting = False  # words of theirs, not only a sound, have had no answer
+        self._chases = 0
         self._cut_off_by_sound = False  # the caller's side made a sound, not just the vendor
         self._heard_at: float | None = None
         self._unheard = False
@@ -223,8 +226,9 @@ class CallSession:
         if turn_score is None and provider.capabilities.accepts_turn_end:
             turn_score = turn_scorer(settings)
         self._turn_ender = TurnEnder(turn_score) if turn_score else None
-        self._sounds = sounds or SoundPicker()
+        self._sounds = sounds or SoundPicker(None if clips_fit(settings) else {})
         self._sound_bytes = 0  # of a clip of ours still in the pacer: not the agent's words
+        self._clip_ms = 0.0  # of our clips sent so far
         self._language = "hi"  # the caller's
         self._caller_said = ""
         self._story_since: float | None = None  # the caller has had the floor since
@@ -346,7 +350,7 @@ class CallSession:
                 self.metrics.caller_speech_end(event.at)
                 if self._cut_off_at is not None:
                     self._cut_off_at = now
-                elif not self.pacer.is_speaking:  # a sound over the agent needs no answer
+                elif self._words_waiting and not self.pacer.is_speaking:  # a cough needs no answer
                     self._unanswered_at = now
                 self._overlap_start = None
                 self._suppress_until = 0.0
@@ -422,11 +426,16 @@ class CallSession:
             not recorded or bool(SAYS_RECORDED.search(self._intro))
         )
 
+    @property
+    def _agent_played_ms(self) -> float:
+        """Without our own clips, which say nothing about who is calling."""
+        return self.pacer.played_ms - self._clip_ms
+
     def _intro_played(self) -> bool:
         """Enough audio has played for the words that introduce the agent to have been heard."""
         needed = [SAYS_AI, SAYS_RECORDED] if self._recorder else [SAYS_AI]
         end = max(m.end() if (m := p.search(self._intro)) else 0 for p in needed)
-        return self.pacer.played_ms - self._intro_from_ms >= end * INTRO_MIN_MS_PER_CHAR
+        return self._agent_played_ms - self._intro_from_ms >= end * INTRO_MIN_MS_PER_CHAR
 
     async def _interrupt(self) -> None:
         flushed_ms = await self.pacer.flush()
@@ -440,7 +449,7 @@ class CallSession:
                 self._disclosed = True
             else:
                 self._intro = ""  # some of it was never heard
-                self._intro_from_ms = self.pacer.played_ms
+                self._intro_from_ms = self._agent_played_ms
         self._sentence = ""
         now = self._clock()
         self.metrics.agent_flushed(now)
@@ -453,6 +462,7 @@ class CallSession:
     def _on_audio(self, pcm: bytes, sent_at: float, play_at: float) -> None:
         if self._sound_bytes > 0:
             # Our own clip: heard and recorded, but never counted as the agent's reply.
+            self._clip_ms += min(self._sound_bytes, len(pcm)) / base.FRAME_BYTES * base.FRAME_MS
             self._sound_bytes = max(0, self._sound_bytes - len(pcm))
         else:
             self.metrics.agent_audio(pcm, sent_at, play_at)
@@ -477,6 +487,11 @@ class CallSession:
             if event.speaker == "caller":
                 if self._cut_off_at is not None:
                     self._unanswered_at = self._clock()  # they cut in with words
+                    self._words_waiting = True
+                elif event.text.strip() and not self._answered and not self.pacer.is_speaking:
+                    self._words_waiting = True
+                    if not self._vad.speaking:
+                        self._unanswered_at = self._clock()
                 self._cut_off_at = None
                 self._agent_turn_new = True
                 self._caller_said = (self._caller_said + event.text)[-200:]
@@ -484,6 +499,7 @@ class CallSession:
                 self._check_heard(event.text)
                 self._learn_heard(event.text)
             else:
+                self._answer_began()
                 self._agent_said = (self._agent_said + event.text)[-40:]
                 if not self._disclosed:
                     self._intro += event.text
@@ -501,7 +517,7 @@ class CallSession:
             if self._vad.speaking and self._clock() < self._suppress_until:
                 return
             self._cut_off_at = None
-            self._unanswered_at = None
+            self._answer_began()
             self._wait_from = None
             self._story_since = None
             self._answered = True
@@ -764,20 +780,25 @@ class CallSession:
             await self._send_slip_note()
             await asyncio.sleep(TICK_S)
 
+    def _answer_began(self) -> None:
+        self._unanswered_at = None
+        self._words_waiting = False
+
     async def _instruct(self, text: str) -> None:
-        self._unanswered_at = None  # the instruction gets the agent talking
+        self._answer_began()  # the instruction gets the agent talking
         await self._provider.send_instruction(text)
 
     async def _chase_answer(self, now: float) -> None:
         """Ask once for a reply that never came."""
-        if self._unanswered_at is None:
+        if self._unanswered_at is None or self._chases >= MAX_CHASES:
             return
         if self._tool_tasks or self.pacer.is_speaking:
             self._unanswered_at = now
         elif self._hangup_requested_at is not None:
             self._unanswered_at = None
         elif now - self._unanswered_at >= UNANSWERED_AFTER_S and not self._vad.speaking:
-            self._unanswered_at = None
+            self._answer_began()
+            self._chases += 1
             self.metrics.count("unanswered")
             if self._provider.capabilities.supports_instructions:
                 await self._instruct(UNANSWERED_INSTRUCTION)
@@ -804,7 +825,7 @@ class CallSession:
         ):
             self._disclose_tries += 1
             self._intro = ""
-            self._intro_from_ms = self.pacer.played_ms
+            self._intro_from_ms = self._agent_played_ms
             self._silent_since = None
             also = " and that this call is recorded" if recorded else ""
             await self._instruct(DISCLOSE_INSTRUCTION.format(recorded=also))

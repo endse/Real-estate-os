@@ -17,6 +17,7 @@ CHECK_AFTER_MS = 100  # a shorter gap is only the space between two words
 PRE_ROLL_MS = 300
 MAX_AUDIO_MS = 8000
 NEW_TURN_MS = 2000  # speech after a shorter gap continues the sentence, even if the turn was ended
+MAX_FAILURES = 3  # in a row, then the detector is left alone for the rest of the call
 # (at least this likely to be finished, wait this long). Below the last one: the vendor's limit.
 # Chosen on the Hindi part of pipecat-ai/smart-turn-data-v3.1-test at 8 kHz: 87% of finished turns
 # and 6% of unfinished ones score 0.9 or more, 96% and 17% score 0.5. The waits favour patience:
@@ -41,7 +42,7 @@ class TurnEnder:
         self._audio = bytearray()
         self._open = False  # the caller has said something the agent was not yet asked to answer
         self._task: asyncio.Task | None = None
-        self._failed = False
+        self._failures = 0
         self.finished: float | None = None
         """How finished the caller sounded at the current pause. None until it is known."""
 
@@ -57,7 +58,7 @@ class TurnEnder:
                 self._open = True
             self._forget()
         del self._audio[: -_size(MAX_AUDIO_MS)]
-        if not self._open or quiet_ms < CHECK_AFTER_MS or self._failed:
+        if not self._open or quiet_ms < CHECK_AFTER_MS or self._failures >= MAX_FAILURES:
             return False
         if self._task is None:
             self._task = asyncio.create_task(self._ask(bytes(self._audio)), name="turn-end")
@@ -78,8 +79,9 @@ class TurnEnder:
     async def _ask(self, audio: bytes) -> None:
         try:
             self.finished = await asyncio.to_thread(self._score, audio)
+            self._failures = 0
         except Exception as exc:
-            self._failed = True  # the vendor's own limit still ends every turn
+            self._failures += 1  # the vendor's own limit still ends this turn
             logger.error("turn detector failed (%s)", type(exc).__name__)
 
     async def close(self) -> None:

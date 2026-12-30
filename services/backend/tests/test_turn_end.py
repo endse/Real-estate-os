@@ -105,3 +105,20 @@ def test_the_bundled_model_runs_and_can_be_switched_off(tmp_path):
     assert 0 <= TurnDetector().finished(bytes(16000)) <= 1
     assert turn_scorer(settings(tmp_path)) is not None
     assert turn_scorer(settings(tmp_path, turn_detector="off")) is None
+
+
+@pytest.mark.parametrize(("failures", "ended_at"), [(1, 440), (2, 440), (3, None)])
+async def test_a_failure_costs_one_pause_and_only_a_row_of_them_the_rest(failures, ended_at):
+    runs = iter([True] * failures + [False] * 9)
+
+    def score(pcm):
+        if next(runs):
+            raise RuntimeError
+        return 0.95
+
+    ender = TurnEnder(score)
+    for _ in range(failures):
+        speak(ender)
+        assert await pause(ender, 600) is None
+    speak(ender)
+    assert await pause(ender, 600) == ended_at

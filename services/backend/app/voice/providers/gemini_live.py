@@ -18,6 +18,7 @@ from app.voice.providers.base import (
     AudioOut,
     Capabilities,
     Interrupted,
+    ProviderError,
     SessionConfig,
     ToolCall,
     Transcript,
@@ -41,7 +42,7 @@ _SAVE_HOLD_S = 0.2
 
 @dataclass
 class _ToolBatch:
-    """Collects the results of calls that are open at the same time into one toolResponse."""
+    """Collects the results of calls made together, or right after a save, into one toolResponse."""
 
     order: list[str]
     pending: set[str]
@@ -84,8 +85,8 @@ class GeminiLiveProvider(WebsocketProvider):
         self._downsampler = StreamResampler(_OUTPUT_RATE, SAMPLE_RATE)
         self._calls: dict[str, str] = {}  # unanswered call id -> function name
         self._batches: dict[str, _ToolBatch] = {}  # unanswered call id -> its batch
-        self._open_batch: _ToolBatch | None = None  # not sent yet: a later call joins it
-        self._held: asyncio.Task | None = None
+        self._open_batch: _ToolBatch | None = None  # only saves, not sent yet: the next call joins
+        self._held: set[asyncio.Task] = set()
 
     def _request(self) -> tuple[str, dict[str, str]]:
         separator = "&" if "?" in self._url else "?"
@@ -176,7 +177,9 @@ class GeminiLiveProvider(WebsocketProvider):
             known = True
             calls = message["toolCall"]["functionCalls"]
             batch = self._open_batch or _ToolBatch(order=[], pending=set())
-            self._open_batch = batch
+            # Anything but a save may be slow, and a later call must not wait for it.
+            only_saves = all(call["name"] == _SAVE for call in calls)
+            self._open_batch = batch if only_saves else None
             batch.order += [call["id"] for call in calls]
             batch.pending |= {call["id"] for call in calls}
             for call in calls:
@@ -247,13 +250,23 @@ class GeminiLiveProvider(WebsocketProvider):
         batch.pending.discard(call_id)
         batch.responses[call_id] = response
         if not batch.pending and all(r["name"] == _SAVE for r in batch.responses.values()):
-            self._held = asyncio.create_task(self._flush_later(batch), name="held-tool-result")
+            task = asyncio.create_task(self._flush_later(batch), name="held-tool-result")
+            self._held.add(task)
+            task.add_done_callback(self._held.discard)
             return
         await self._flush_batch(batch)
 
     async def _flush_later(self, batch: _ToolBatch) -> None:
         await asyncio.sleep(_SAVE_HOLD_S)
-        await self._flush_batch(batch)
+        try:
+            await self._flush_batch(batch)
+        except Exception as exc:  # nobody awaits this task
+            self._emit(ProviderError("tool_result_failed", type(exc).__name__, True))
+
+    async def close(self) -> None:
+        for task in self._held:
+            task.cancel()
+        await super().close()
 
     async def _flush_batch(self, batch: _ToolBatch) -> None:
         if batch.pending:

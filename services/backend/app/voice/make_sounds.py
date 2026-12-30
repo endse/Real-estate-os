@@ -103,6 +103,7 @@ def main() -> None:
             clip.setsampwidth(2)
             clip.setframerate(SAMPLE_RATE)
             clip.writeframes(pcm)
+    (SOUNDS_DIR / "voice.txt").write_text(settings.gemini_live_voice + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

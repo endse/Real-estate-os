@@ -814,3 +814,56 @@ async def test_a_male_form_gets_a_silent_note_after_the_reply_and_is_counted(tmp
         assert len(provider.notes) == 1 and "feminine" in provider.notes[0]
         assert provider.instructions == []  # nothing is said aloud about it
     assert call.log()["metrics"]["counts"] == {"male_grammar": 1}
+
+
+async def test_sounds_without_words_are_never_chased_and_words_only_a_few_times(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        for _ in range(2):
+            await call.caller(voice(400) + silence(300))
+            await pass_time(call, 7)
+        assert provider.instructions == []
+        for _ in range(5):
+            await call.caller(voice(400) + silence(300))
+            await call.agent(base.Transcript("caller", "Hello?"))
+            await pass_time(call, 7)
+        assert len(provider.instructions) == 3
+
+
+async def test_an_answer_already_being_written_is_not_chased(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.caller(voice(400) + silence(300))
+        await call.agent(base.Transcript("caller", "Hello?"))
+        await call.agent(base.Transcript("agent", "Main AI assistant hoon"))
+        await pass_time(call, 7)
+        assert not any("waiting for you" in i for i in provider.instructions)
+
+
+@pytest.mark.parametrize(
+    ("changes", "plays"),
+    [
+        ({"voice_provider": "gemini_live"}, True),
+        ({"voice_provider": "gemini_live", "gemini_live_voice": "Kore"}, False),
+        ({"voice_provider": "gpt_live"}, False),
+    ],
+)
+async def test_clips_play_only_in_the_agents_own_voice(tmp_path, changes, plays):
+    tools = HeldTools()
+    async with Call(tmp_path, tools=tools, record_calls=False, **changes) as call:
+        await call.agent(base.ToolCall("1", "search_properties", {}))
+        call.clock.advance(0.8)
+        await settle()
+        assert bool(call.ws.events("media")) is plays
+
+
+async def test_a_wait_clip_does_not_count_as_the_introduction(tmp_path):
+    tools = HeldTools()
+    args = {"sounds": sounds()}
+    async with Call(tmp_path, tools=tools, record_calls=False, session_args=args) as call:
+        await call.agent(base.ToolCall("1", "search_properties", {}))
+        for _ in range(4):
+            call.clock.advance(0.5)
+            await settle()
+        assert call.session.pacer.played_ms == 400
+        assert call.session._agent_played_ms == 0

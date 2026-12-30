@@ -144,3 +144,19 @@ def test_followup_greeting_never_duplicates_recording_notice(tmp_path):
         settings(tmp_path, record_calls=False), [], "", context=context
     )
     assert "recorded" not in without_rec.greeting_instruction.lower()
+
+
+@pytest.mark.parametrize(
+    ("changes", "covered"),
+    [
+        ({"voice_provider": "gemini_live"}, True),
+        ({"voice_provider": "gemini_live", "wait_sounds": False}, False),
+        ({"voice_provider": "gemini_live", "gemini_live_voice": "Kore"}, False),
+        ({"voice_provider": "gpt_live"}, False),
+    ],
+)
+def test_the_agent_is_silent_about_a_wait_only_if_a_clip_covers_it(tmp_path, changes, covered):
+    config = build_session_config(settings(tmp_path, **changes), [])
+    for prompt in (config.live_instructions, config.single_model_instructions):
+        assert ("the system covers any wait" in prompt) is covered
+        assert ("say in a very few words" in prompt) is not covered

@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from app.settings import Settings
 from app.voice.providers.base import FRAME_BYTES, SAMPLE_RATE
 
 SOUNDS_DIR = Path(__file__).parent / "sounds"
@@ -19,7 +20,7 @@ Language = Literal["hi", "en"]
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _HINDI_WORDS = re.compile(
-    r"\b(?:hai|hain|haan|nahi|nahin|mein|mera|meri|mujhe|mai|main|kya|ka|ki|ke|ko|se|aap|aur|bhi"
+    r"\b(?:hai|hain|haan|nahi|nahin|mein|mera|meri|mujhe|mai|kya|ka|ki|ke|ko|se|aap|aur|bhi"
     r"|chahiye|chahie|kitna|kitne|kab|kahan|kal|abhi|theek|thik|achha|accha|bolo|boliye|batao"
     r"|bataiye|dekhna|karna|raha|rahi|rahe|wala|tak|matlab)\b",
     re.IGNORECASE,
@@ -32,6 +33,17 @@ def language_of(text: str) -> Language | None:
     if _DEVANAGARI.search(text) or _HINDI_WORDS.search(text):
         return "hi"
     return "en" if len(_WORD.findall(text)) >= 4 else None
+
+
+@lru_cache(maxsize=1)
+def _voice() -> str:
+    """The Gemini voice that the clips were recorded in."""
+    return (SOUNDS_DIR / "voice.txt").read_text(encoding="utf-8").strip()
+
+
+def clips_fit(settings: Settings) -> bool:
+    """The clips are in the voice of the agent. Another voice cutting in is worse than silence."""
+    return settings.voice_provider == "gemini_live" and settings.gemini_live_voice == _voice()
 
 
 @lru_cache(maxsize=1)
