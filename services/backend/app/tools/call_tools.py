@@ -92,6 +92,7 @@ class BookArgs(ToolArgs):
     starts_at: str = Field(max_length=40, description="Exactly as find_visit_slots returned it.")
     caller_confirmed: StrictBool = Field(
         description="True only after you read back this property, day and time and heard a yes."
+        " A name, a question or another detail is not a yes: ask again."
     )
 
 
@@ -674,6 +675,7 @@ class CallTools:
             "reference_spoken": " ".join(c for c in visit.reference if c.isalnum()),
             "time": spoken_time(visit.starts_at),
             "property": visit.property_name,
+            "next": "Tell them in the caller's language, then give the reference.",
         }
 
     async def _alternatives(self, args: BookArgs) -> list[dict]:

@@ -352,6 +352,7 @@ async def test_booking_then_replay_and_a_taken_slot(db, org, owner):
         "missing_name": True,
         "booked": True,
         "host": "sales_team",
+        "next": "Tell them in the caller's language, then give the reference.",
         "reference": reference,
         "reference_spoken": " ".join(reference.replace("-", "")),
         "time": "Tuesday 8 January, 10 AM",

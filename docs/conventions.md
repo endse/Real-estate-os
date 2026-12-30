@@ -20,6 +20,8 @@ Plan: `docs/phase-1-plan.md`. Vendor wire formats: `docs/voice-protocols.md`. Fu
 | Worker (summaries, lost calls, callbacks) | `uv run python -m app.worker` |
 | Allow callbacks | `uv run python -m app.cli record-approval --help` (see `docs/callbacks.md`) |
 | New demo company, with logins for a reviewer | `uv run python -m app.cli prepare-demo` (see `docs/demo-pack.md`) |
+| Compare two versions of the voice agent | `uv run python ../../evals/bench/run.py` (real Gemini calls, costs money; see `evals/bench/README.md`) |
+| Record the agent's own wait sounds again | `uv run python -m app.voice.make_sounds` (after changing the voice) |
 | Demo listings | `uv run python -m app.cli add-demo-properties --org SLUG` (`--unpublish` hides them) |
 | Hosting image (from the repo root) | `docker build -f deploy/Dockerfile -t realestate-os:local .` (see `docs/hosting.md`) |
 | Web app (from `apps/web`) | `pnpm install`, `pnpm dev` (port 3100, forwards `/api` to 8100), `pnpm check` (lint, types, build), `pnpm e2e` |
