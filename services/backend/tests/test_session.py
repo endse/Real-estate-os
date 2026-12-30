@@ -22,6 +22,7 @@ from app.tools.registry import ToolRegistry
 from app.voice.providers import base
 from app.voice.providers.errors import ProviderConnectError
 from app.voice.session import CallSession
+from app.voice.sounds import SoundPicker
 
 
 async def settle():
@@ -584,7 +585,8 @@ async def test_an_interruption_without_words_gets_a_neutral_check_in(tmp_path):
         assert call.provider.instructions == []
         await pass_time(call, 2)
         assert len(call.provider.instructions) == 1
-        assert "ji, boliye?" in call.provider.instructions[0]
+        assert "invite them to go on" in call.provider.instructions[0]
+        assert "'" not in call.provider.instructions[0].replace("caller's", "")  # no words to copy
 
 
 async def test_an_interruption_with_words_gets_no_check_in(tmp_path):
@@ -655,3 +657,132 @@ async def test_concurrent_tool_resolving_booking_claim_causes_no_false_alarm(tmp
         await pass_time(call, 2)
         assert call.provider.instructions == []
     assert call.log()["errors"] == []
+
+
+CLIP = voice(400)
+
+
+def sounds():
+    return SoundPicker({(kind, "hi"): (CLIP,) for kind in ("wait", "listen")})
+
+
+async def test_a_finished_turn_is_ended_at_once_and_each_stage_is_timed(tmp_path):
+    provider = FakeProvider(emits_interrupted=True, accepts_turn_end=True)
+    args = {"turn_score": lambda pcm: 0.95}
+    async with Call(tmp_path, provider, record_calls=False, session_args=args) as call:
+        await call.caller(voice(1000) + silence(100))
+        await settle()  # the detector answers from its thread
+        await call.caller(silence(80))
+        assert provider.turns_ended == 0
+        await call.caller(silence(400))
+        assert provider.turns_ended == 1
+        call.clock.advance(0.3)
+        await call.agent(base.AudioOut(voice(200)))
+    metrics = call.log()["metrics"]
+    assert 200 <= metrics["turn_decide_ms"]["p50"] <= 240
+    assert 500 <= metrics["model_ms"]["p50"] <= 700
+
+
+async def test_an_unfinished_sentence_is_left_to_the_vendors_longer_limit(tmp_path):
+    provider = FakeProvider(emits_interrupted=True, accepts_turn_end=True)
+    args = {"turn_score": lambda pcm: 0.02}
+    async with Call(tmp_path, provider, record_calls=False, session_args=args) as call:
+        await call.caller(voice(1000) + silence(100))
+        await settle()
+        await call.caller(silence(1500))
+        assert provider.turns_ended == 0
+
+
+class HeldTools(ToolRegistry):
+    def __init__(self):
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def execute(self, name, args, tool_call_id=None):
+        await self.release.wait()
+        return {"results": []}
+
+
+async def test_a_slow_lookup_is_covered_once_and_is_not_counted_as_a_reply(tmp_path):
+    tools = HeldTools()
+    async with Call(
+        tmp_path, tools=tools, record_calls=False, session_args={"sounds": sounds()}
+    ) as call:
+        await call.caller(voice(600) + silence(300))
+        await call.agent(base.ToolCall("1", "search_properties", {"city": "Noida"}))
+        call.clock.advance(0.5)
+        await settle()
+        assert not call.ws.events("media")
+        call.clock.advance(0.3)
+        await settle()
+        assert call.ws.events("media")
+        for _ in range(8):  # it plays to its end, once
+            call.clock.advance(0.5)
+            await settle()
+        assert len(call.ws.events("media")) == len(CLIP) // 1600
+        tools.release.set()
+        await call.agent(base.AudioOut(voice(200)))
+    metrics = call.log()["metrics"]
+    assert metrics["counts"] == {"wait_sound": 1}
+    assert metrics["reply_delay_ms"]["count"] == 1
+    assert metrics["reply_delay_ms"]["p50"] > 4000  # the real answer, not the clip
+
+
+@pytest.mark.parametrize("how", ["fast answer", "switched off", "ending"])
+async def test_no_wait_sound_without_a_wait(tmp_path, how):
+    tools = HeldTools()
+    async with Call(
+        tmp_path,
+        tools=tools,
+        record_calls=False,
+        wait_sounds=how != "switched off",
+        session_args={"sounds": sounds()},
+    ) as call:
+        name = "end_call" if how == "ending" else "search_properties"
+        await call.agent(base.ToolCall("1", name, {}))
+        if how == "fast answer":
+            tools.release.set()
+            await call.agent(base.AudioOut(silence(20)))
+        for _ in range(4):
+            call.clock.advance(0.4)
+            await settle()
+        assert "wait_sound" not in call.session.metrics.summary()["counts"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "said", "played"),
+    [(True, "hum log soch rahe the", 1), (True, "mera number", 0), (False, "hum log", 0)],
+)
+async def test_a_listening_sound_only_in_a_long_story_and_never_over_a_number(
+    tmp_path, enabled, said, played
+):
+    provider = FakeProvider(emits_interrupted=True, accepts_turn_end=True)
+    args = {"turn_score": lambda pcm: 0.02, "sounds": sounds()}
+    async with Call(
+        tmp_path, provider, record_calls=False, listen_sounds=enabled, session_args=args
+    ) as call:
+        await call.agent(base.Transcript("caller", said))
+        await call.caller(voice(1500) + silence(100))
+        await settle()
+        await call.caller(silence(300))
+        assert not call.ws.events("media")  # not long enough yet
+        await call.caller(voice(3000) + silence(100))
+        await settle()
+        await call.caller(silence(400))
+        counts = call.session.metrics.summary()["counts"]
+        assert counts.get("listen_sound", 0) == played
+
+
+async def test_a_male_form_gets_a_silent_note_after_the_reply_and_is_counted(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.agent(base.Transcript("caller", "Noida mein flat chahiye"))
+        await call.agent(base.AudioOut(voice(400)))
+        await call.agent(
+            base.Transcript("agent", "Main AI assistant hoon. Main check karta hoon. ")
+        )
+        assert provider.notes == []  # still talking: a note now could cut the reply short
+        await pass_time(call, 2)
+        assert len(provider.notes) == 1 and "feminine" in provider.notes[0]
+        assert provider.instructions == []  # nothing is said aloud about it
+    assert call.log()["metrics"]["counts"] == {"male_grammar": 1}

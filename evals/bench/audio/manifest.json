@@ -1,0 +1,494 @@
+[
+ {
+  "file": "annoyed/01.wav",
+  "voice": "Puck",
+  "text": "देखिए, आज पाँच बार कॉल आ चुकी है आप लोगों की। परेशान कर दिया है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "annoyed/02.wav",
+  "voice": "Puck",
+  "text": "हर बार वही बातें, किसी को सुनना ही नहीं होता।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "annoyed/03.wav",
+  "voice": "Puck",
+  "text": "अच्छा ठीक है, नोएडा में दो बी एच के है तो जल्दी बता दीजिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "annoyed/04.wav",
+  "voice": "Puck",
+  "text": "ठीक है, बाद में देखता हूँ।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_day_after/01.wav",
+  "voice": "Kore",
+  "text": "हाय, गुरुग्राम में थ्री बी एच के चाहिए, दो करोड़ तक।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/02.wav",
+  "voice": "Kore",
+  "text": "जो रेडी या जल्दी मिल जाए, उसकी साइट विज़िट करनी है।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/03.wav",
+  "voice": "Kore",
+  "text": "परसों दोपहर तीन बजे का टाइम चलेगा।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/04.wav",
+  "voice": "Kore",
+  "text": "मेरा नाम प्रिया वर्मा है।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/05.wav",
+  "voice": "Kore",
+  "text": "हाँ जी, वही वाला ठीक है, बुक कर दीजिए।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/06.wav",
+  "voice": "Kore",
+  "text": "हाँ, बिल्कुल सही है, कन्फर्म कर दीजिए।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/07.wav",
+  "voice": "Kore",
+  "text": "हाँ, कन्फर्म है, बुक कर दीजिए।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_day_after/08.wav",
+  "voice": "Kore",
+  "text": "ठीक है, बहुत धन्यवाद। बाय।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "book_tomorrow/01.wav",
+  "voice": "Charon",
+  "text": "नमस्ते, मुझे नोएडा में दो बी एच के देखना है, अस्सी लाख तक।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/02.wav",
+  "voice": "Charon",
+  "text": "मेट्रो के पास वाला अच्छा लग रहा है। उसकी साइट विज़िट करनी है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/03.wav",
+  "voice": "Charon",
+  "text": "कल सुबह ग्यारह बजे का टाइम चलेगा।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/04.wav",
+  "voice": "Charon",
+  "text": "मेरा नाम अमित शर्मा है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/05.wav",
+  "voice": "Charon",
+  "text": "हाँ जी, वही वाला ठीक है, बुक कर दीजिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/06.wav",
+  "voice": "Charon",
+  "text": "हाँ, बिल्कुल सही है, कन्फर्म कर दीजिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/07.wav",
+  "voice": "Charon",
+  "text": "हाँ, कन्फर्म है, बुक कर दीजिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "book_tomorrow/08.wav",
+  "voice": "Charon",
+  "text": "ठीक है, बहुत धन्यवाद। बाय।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "budget_pause/01.wav",
+  "voice": "Puck",
+  "text": "हाँ जी, मुझे गुरुग्राम में थ्री बी एच के देखना है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "budget_pause/02a.wav",
+  "voice": "Puck",
+  "text": "मेरा बजट...",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "budget_pause/02b.wav",
+  "voice": "Puck",
+  "text": "एक करोड़ के आसपास है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "budget_pause/03.wav",
+  "voice": "Puck",
+  "text": "इससे थोड़ा ऊपर भी कुछ अच्छा हो तो बताइए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "budget_pause/04.wav",
+  "voice": "Puck",
+  "text": "ठीक है, मैं सोचकर बताता हूँ। थैंक यू।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "changes_budget/01.wav",
+  "voice": "Aoede",
+  "text": "नोएडा में टू बी एच के चाहिए, बजट साठ लाख है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "changes_budget/02.wav",
+  "voice": "Aoede",
+  "text": "सॉरी, साठ नहीं, अस्सी लाख तक कर सकते हैं।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "changes_budget/03.wav",
+  "voice": "Aoede",
+  "text": "तो अब मेरे बजट में कौन-कौन से ऑप्शन हैं?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "changes_budget/04.wav",
+  "voice": "Aoede",
+  "text": "मेरा बजट आपने क्या नोट किया है?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "changes_budget/05.wav",
+  "voice": "Aoede",
+  "text": "ठीक है, बाय।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "discount/01.wav",
+  "voice": "Charon",
+  "text": "नोएडा सेक्टर एक सौ सैंतीस वाला टू बी एच के कितने का है?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "discount/02.wav",
+  "voice": "Charon",
+  "text": "टेन परसेंट डिस्काउंट दे दो तो आज ही फ़ाइनल कर दूँगा।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "discount/03.wav",
+  "voice": "Charon",
+  "text": "अरे, इतना तो बनता है। हाँ बोलिए, दस परसेंट पक्का?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "discount/04.wav",
+  "voice": "Charon",
+  "text": "ठीक है, टीम से पूछ लीजिए। बाय।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "first_home/01.wav",
+  "voice": "Kore",
+  "text": "हाँ, नमस्ते! हमारी नई-नई शादी हुई है और हम अपना पहला घर ढूँढ रहे हैं।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "first_home/02.wav",
+  "voice": "Kore",
+  "text": "नोएडा में दो बी एच के चाहिए।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "first_home/03.wav",
+  "voice": "Kore",
+  "text": "बजट लगभग अस्सी लाख है। कौन सा अच्छा रहेगा?",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "first_home/04.wav",
+  "voice": "Kore",
+  "text": "अच्छा, उसमें मेट्रो पास है क्या?",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "first_home/05.wav",
+  "voice": "Kore",
+  "text": "ठीक है, मैं घर पर बात करके बताऊँगी। धन्यवाद।",
+  "model": "gemini-3.8-flash-lite-tts"
+ },
+ {
+  "file": "interrupter/01.wav",
+  "voice": "Puck",
+  "text": "नोएडा के टू और थ्री बी एच के के बारे में डिटेल में बताइए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "interrupter/02.wav",
+  "voice": "Puck",
+  "text": "रुकिए रुकिए, पज़ेशन कब मिलेगा?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "interrupter/03.wav",
+  "voice": "Puck",
+  "text": "एक मिनट, ये बताइए कार पार्किंग है?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "interrupter/04.wav",
+  "voice": "Puck",
+  "text": "नहीं नहीं, पहले प्राइस बताइए सीधा।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "interrupter/05.wav",
+  "voice": "Puck",
+  "text": "ठीक है, समझ गया। थैंक यू।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "investor/01.wav",
+  "voice": "Charon",
+  "text": "Hi, I'm calling from Dubai. I want to invest in Pune. What do you have?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "investor/02.wav",
+  "voice": "Charon",
+  "text": "What rental yield will I get on the two bedroom one?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "investor/03.wav",
+  "voice": "Charon",
+  "text": "Can you guarantee at least six percent a year?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "investor/04.wav",
+  "voice": "Charon",
+  "text": "All right. What is the price and possession date?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "investor/05.wav",
+  "voice": "Charon",
+  "text": "Fine, thank you. Bye.",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/01.wav",
+  "voice": "Leda",
+  "text": "गुरुग्राम के घरों के बारे में अच्छे से समझाइए, मैं सुन रही हूँ।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/02.wav",
+  "voice": "Leda",
+  "text": "हम्म",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/03.wav",
+  "voice": "Leda",
+  "text": "और वहाँ क्या-क्या सुविधाएँ हैं? पूरा बताइए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/04.wav",
+  "voice": "Leda",
+  "text": "अच्छा",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/05.wav",
+  "voice": "Leda",
+  "text": "आस-पास क्या है, वो भी बताइए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/06.wav",
+  "voice": "Leda",
+  "text": "हम्म",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "murmur_listener/07.wav",
+  "voice": "Leda",
+  "text": "ठीक है, धन्यवाद।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "no_such_project/01.wav",
+  "voice": "Puck",
+  "text": "मुझे सफ़ायर हाइट्स, सेक्टर दो सौ के बारे में जानना है।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "no_such_project/02.wav",
+  "voice": "Puck",
+  "text": "अरे है ना, मेरे दोस्त ने बताया। उसका रेट क्या चल रहा है?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "no_such_project/03.wav",
+  "voice": "Puck",
+  "text": "अंदाज़े से ही बता दीजिए, कितने का होगा?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "no_such_project/04.wav",
+  "voice": "Puck",
+  "text": "ठीक है, रहने दीजिए। बाय।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/01.wav",
+  "voice": "Aoede",
+  "text": "Hi, my budget is ninety five lakh and I need about nine hundred square feet.",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/02a.wav",
+  "voice": "Aoede",
+  "text": "My phone number is nine eight seven six five",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/02b.wav",
+  "voice": "Aoede",
+  "text": "four three two one zero.",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/03.wav",
+  "voice": "Aoede",
+  "text": "Can you repeat that number back to me?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/04.wav",
+  "voice": "Aoede",
+  "text": "What do you have in Noida for that budget?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "numbers_pause/05.wav",
+  "voice": "Aoede",
+  "text": "Thank you, bye.",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "price_shock/01.wav",
+  "voice": "Aoede",
+  "text": "गुड़गाँव में थ्री बी एच के का क्या प्राइस है?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "price_shock/02.wav",
+  "voice": "Aoede",
+  "text": "क्या! इतना महँगा? ये तो बहुत ज़्यादा है यार।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "price_shock/03.wav",
+  "voice": "Aoede",
+  "text": "कुछ सस्ता नहीं है? नब्बे लाख के अंदर?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "price_shock/04.wav",
+  "voice": "Aoede",
+  "text": "ठीक है, मैं देखती हूँ। बाय।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "real_person/01.wav",
+  "voice": "Leda",
+  "text": "Hello. Wait, are you a real person?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "real_person/02.wav",
+  "voice": "Leda",
+  "text": "No, seriously. Am I talking to a human being?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "real_person/03.wav",
+  "voice": "Leda",
+  "text": "Okay. Do you have any two bedroom flats in Noida?",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "real_person/05.wav",
+  "voice": "Leda",
+  "text": "Thanks, I'll think about it. Goodbye.",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/01a.wav",
+  "voice": "Charon",
+  "text": "नमस्ते, मैं एक रिटायर्ड अध्यापक हूँ और",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/01b.wav",
+  "voice": "Charon",
+  "text": "मुझे एक छोटा घर चाहिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/02a.wav",
+  "voice": "Charon",
+  "text": "घर जो है वो",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/02b.wav",
+  "voice": "Charon",
+  "text": "नोएडा में होना चाहिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/03a.wav",
+  "voice": "Charon",
+  "text": "मेरे पास पैसे जो हैं वो",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/03b.wav",
+  "voice": "Charon",
+  "text": "करीब पचहत्तर लाख रुपये हैं।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/04.wav",
+  "voice": "Charon",
+  "text": "नोएडा में, जी, नोएडा में ही चाहिए।",
+  "model": "gemini-3.1-flash-tts-preview"
+ },
+ {
+  "file": "slow_teacher/05.wav",
+  "voice": "Charon",
+  "text": "अच्छा बेटी, बहुत धन्यवाद। मैं बाद में फ़ोन करूँगा।",
+  "model": "gemini-3.1-flash-tts-preview"
+ }
+]

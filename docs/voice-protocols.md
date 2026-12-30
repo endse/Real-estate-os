@@ -37,4 +37,7 @@ JSON text frames. **Every value is a string, both ways**; a wrong type from us e
 - Send audio: `{"realtimeInput":{"audio":{"data":"<b64>","mimeType":"audio/pcm;rate=16000"}}}`. Output is PCM16 24 kHz.
 - Receive in `serverContent`: `modelTurn.parts[].inlineData.data`, `inputTranscription.text`, `outputTranscription.text`, `interrupted:true` (flush playback), `turnComplete`. One message can hold several of these.
 - Tools: `{"toolCall":{"functionCalls":[{"id","name","args":{}}]}}`, answered with `{"toolResponse":{"functionResponses":[{"id","name","response":{"result":...}}]}}`. `toolCallCancellation` may arrive.
+- End the caller's turn early: `{"realtimeInput":{"audioStreamEnd":true}}`, then keep sending audio as before. Measured with `gemini-4-live` on 30 December 2026: with `silenceDurationMs` 2000 it answered 0.7 to 1.1 s after speech instead of 2.2 s.
+- Tell the model something without a spoken reply: `{"clientContent":{"turns":[{"role":"user","parts":[{"text"}]}],"turnComplete":false}}`. `realtimeInput.text` always gets a spoken reply and interrupts a running one; role `system` is refused (1007).
+- `gemini-4-live` refuses `enableAffectiveDialog` ("Emotion awareness is not supported") and `thinkingBudget`. It accepts `proactivity.proactiveAudio`, `thinkingLevel` and leaving out `languageCode`; none of them made a clear difference to the delay.
 - `goAway` warns of a disconnect. Messages can arrive as binary frames holding JSON.

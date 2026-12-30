@@ -3,6 +3,7 @@
 The API key is part of the URL, so the URL must never be logged or put in an exception.
 """
 
+import asyncio
 import base64
 import logging
 from dataclasses import dataclass, field
@@ -32,11 +33,15 @@ _URL = (
 )
 _INPUT_RATE = 16000
 _OUTPUT_RATE = 24000
+# The model answers the first result it gets. It often saves details and searches in two messages
+# about 40 ms apart, and with only "saved" to go on it made up homes. So that result waits a little.
+_SAVE = "save_caller_details"
+_SAVE_HOLD_S = 0.2
 
 
 @dataclass
 class _ToolBatch:
-    """Collects results for parallel functionCalls from one toolCall turn into one toolResponse."""
+    """Collects the results of calls that are open at the same time into one toolResponse."""
 
     order: list[str]
     pending: set[str]
@@ -46,7 +51,11 @@ class _ToolBatch:
 class GeminiLiveProvider(WebsocketProvider):
     name = "gemini_live"
     capabilities = Capabilities(
-        full_duplex=False, emits_interrupted=True, supports_instructions=True
+        full_duplex=False,
+        emits_interrupted=True,
+        supports_instructions=True,
+        supports_notes=True,
+        accepts_turn_end=True,
     )
 
     def __init__(
@@ -75,6 +84,8 @@ class GeminiLiveProvider(WebsocketProvider):
         self._downsampler = StreamResampler(_OUTPUT_RATE, SAMPLE_RATE)
         self._calls: dict[str, str] = {}  # unanswered call id -> function name
         self._batches: dict[str, _ToolBatch] = {}  # unanswered call id -> its batch
+        self._open_batch: _ToolBatch | None = None  # not sent yet: a later call joins it
+        self._held: asyncio.Task | None = None
 
     def _request(self) -> tuple[str, dict[str, str]]:
         separator = "&" if "?" in self._url else "?"
@@ -134,6 +145,16 @@ class GeminiLiveProvider(WebsocketProvider):
         if not (self._closing or self._finished or self._ws is None):
             await self._send({"realtimeInput": {"text": text}})
 
+    async def send_note(self, text: str) -> None:
+        # realtimeInput text always gets a spoken reply; an unfinished clientContent turn does not.
+        if not (self._closing or self._finished or self._ws is None):
+            turn = {"role": "user", "parts": [{"text": text}]}
+            await self._send({"clientContent": {"turns": [turn], "turnComplete": False}})
+
+    async def end_turn(self) -> None:
+        if not (self._closing or self._finished or self._ws is None):
+            await self._send({"realtimeInput": {"audioStreamEnd": True}})
+
     async def send_audio(self, pcm: bytes) -> None:
         if self._closing or self._finished or self._ws is None:
             return
@@ -154,10 +175,10 @@ class GeminiLiveProvider(WebsocketProvider):
         if "toolCall" in message:
             known = True
             calls = message["toolCall"]["functionCalls"]
-            batch = _ToolBatch(
-                order=[call["id"] for call in calls],
-                pending={call["id"] for call in calls},
-            )
+            batch = self._open_batch or _ToolBatch(order=[], pending=set())
+            self._open_batch = batch
+            batch.order += [call["id"] for call in calls]
+            batch.pending |= {call["id"] for call in calls}
             for call in calls:
                 self._batches[call["id"]] = batch
             for call in calls:
@@ -225,10 +246,21 @@ class GeminiLiveProvider(WebsocketProvider):
             return
         batch.pending.discard(call_id)
         batch.responses[call_id] = response
+        if not batch.pending and all(r["name"] == _SAVE for r in batch.responses.values()):
+            self._held = asyncio.create_task(self._flush_later(batch), name="held-tool-result")
+            return
+        await self._flush_batch(batch)
+
+    async def _flush_later(self, batch: _ToolBatch) -> None:
+        await asyncio.sleep(_SAVE_HOLD_S)
         await self._flush_batch(batch)
 
     async def _flush_batch(self, batch: _ToolBatch) -> None:
-        if batch.pending or not batch.responses or self._closing:
+        if batch.pending:
+            return
+        if self._open_batch is batch:
+            self._open_batch = None
+        if not batch.responses or self._closing:
             return
         ordered = [batch.responses[cid] for cid in batch.order if cid in batch.responses]
         batch.responses.clear()
