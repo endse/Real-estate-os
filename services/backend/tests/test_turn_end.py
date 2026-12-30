@@ -26,7 +26,7 @@ def speak(ender: TurnEnder, frames: int = 20) -> None:
 
 
 @pytest.mark.parametrize(
-    ("score", "ended_at"), [(0.95, 240), (0.6, 600), (0.2, 1000), (0.01, None)]
+    ("score", "ended_at"), [(0.95, 440), (0.6, 1000), (0.4, None), (0.01, None)]
 )
 async def test_the_wait_depends_on_how_finished_the_caller_sounded(score, ended_at):
     ender = TurnEnder(lambda pcm: score)
@@ -38,10 +38,10 @@ async def test_the_wait_depends_on_how_finished_the_caller_sounded(score, ended_
 async def test_a_turn_ends_once_and_the_next_speech_opens_a_new_one():
     ender = TurnEnder(lambda pcm: 0.9)
     speak(ender)
-    assert await pause(ender, 400) == 240
-    assert await pause(ender, 2000, 420) is None
+    assert await pause(ender, 600) == 440
+    assert await pause(ender, 2000, 620) is None
     speak(ender)
-    assert await pause(ender, 400) == 240
+    assert await pause(ender, 600) == 440
 
 
 async def test_going_on_after_a_pause_discards_the_old_answer():
@@ -56,7 +56,7 @@ async def test_going_on_after_a_pause_discards_the_old_answer():
     speak(ender)
     assert await pause(ender, 1500) is None
     speak(ender)
-    assert await pause(ender, 400) == 240
+    assert await pause(ender, 600) == 440
     assert heard[1] > heard[0]  # the second look hears the whole sentence, pause included
 
 
@@ -65,10 +65,10 @@ async def test_the_sentence_is_kept_after_an_early_end_but_not_after_a_long_gap(
     heard: list[int] = []
     ender = TurnEnder(lambda pcm: heard.append(len(pcm)) or 0.95)
     speak(ender, 50)
-    assert await pause(ender, gap_ms) == 240
-    assert await pause(ender, gap_ms, 260) is None
+    assert await pause(ender, gap_ms) == 440
+    assert await pause(ender, gap_ms, 460) is None
     speak(ender, 5)
-    assert await pause(ender, 400) == 240
+    assert await pause(ender, 600) == 440
     assert (heard[1] > heard[0]) is keeps
 
 
@@ -95,9 +95,9 @@ async def test_a_slow_or_broken_detector_never_ends_a_turn(caplog):
 
 
 def test_waits_get_longer_as_the_caller_sounds_less_finished():
-    waits = [wait_ms(p) for p in (1.0, 0.9, 0.89, 0.5, 0.49, 0.1)]
-    assert waits == [240, 240, 600, 600, 1000, 1000]
-    assert wait_ms(0.09) is None
+    waits = [wait_ms(p) for p in (1.0, 0.9, 0.89, 0.5)]
+    assert waits == [440, 440, 1000, 1000]
+    assert wait_ms(0.49) is None
 
 
 def test_the_bundled_model_runs_and_can_be_switched_off(tmp_path):

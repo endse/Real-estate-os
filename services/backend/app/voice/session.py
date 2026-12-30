@@ -55,6 +55,13 @@ CHECK_IN_INSTRUCTION = (
     " through. In a very few words of your own in the caller's language, invite them to go on. Then"
     " stop and listen."
 )
+# The vendor sometimes never answers a turn, and the caller hears silence. Later than its own
+# longest silence limit (2 s) plus the time it takes to start speaking.
+UNANSWERED_AFTER_S = 3.5
+UNANSWERED_INSTRUCTION = (
+    "[System note, not the caller] The caller spoke and is waiting for you. Answer what they said"
+    " last, briefly and in their language. If no words reached you, ask them to say it again."
+)
 RECORDING_NOTICE = "Also mention, in a few natural words, that this call is recorded."
 # Every caller must hear that this is an AI and, if so, that the call is recorded, even if they
 # talked over the greeting.
@@ -188,6 +195,7 @@ class CallSession:
         self._hangup_requested_at: float | None = None
         self._quiet_since: float | None = None
         self._cut_off_at: float | None = None
+        self._unanswered_at: float | None = None  # the caller spoke and nothing came back yet
         self._cut_off_by_sound = False  # the caller's side made a sound, not just the vendor
         self._heard_at: float | None = None
         self._unheard = False
@@ -326,6 +334,7 @@ class CallSession:
             if isinstance(event, SpeechStart):
                 self._unheard = False
                 self._answered = False
+                self._unanswered_at = None
                 self._wait_from = None
                 if self._story_since is None:
                     self._story_since = event.at
@@ -337,6 +346,8 @@ class CallSession:
                 self.metrics.caller_speech_end(event.at)
                 if self._cut_off_at is not None:
                     self._cut_off_at = now
+                elif not self.pacer.is_speaking:  # a sound over the agent needs no answer
+                    self._unanswered_at = now
                 self._overlap_start = None
                 self._suppress_until = 0.0
         await self._listen(pcm, now)
@@ -464,6 +475,8 @@ class CallSession:
             self._end("provider_closed")
         elif isinstance(event, base.Transcript):
             if event.speaker == "caller":
+                if self._cut_off_at is not None:
+                    self._unanswered_at = self._clock()  # they cut in with words
                 self._cut_off_at = None
                 self._agent_turn_new = True
                 self._caller_said = (self._caller_said + event.text)[-200:]
@@ -488,6 +501,7 @@ class CallSession:
             if self._vad.speaking and self._clock() < self._suppress_until:
                 return
             self._cut_off_at = None
+            self._unanswered_at = None
             self._wait_from = None
             self._story_since = None
             self._answered = True
@@ -669,7 +683,7 @@ class CallSession:
             instruction = self._guard_notes.pop(0).instruction
         self._corrections += 1
         self._calm_since = None
-        await self._provider.send_instruction(instruction)
+        await self._instruct(instruction)
 
     async def _execute(self, call: base.ToolCall) -> dict:
         if self._unheard and call.name not in ALWAYS_ALLOWED:
@@ -740,14 +754,33 @@ class CallSession:
             ):
                 self._cut_off_at = None
                 if self._provider.capabilities.supports_instructions:
-                    await self._provider.send_instruction(
+                    await self._instruct(
                         CHECK_IN_INSTRUCTION if self._cut_off_by_sound else RESUME_INSTRUCTION
                     )
+            await self._chase_answer(now)
             await self._cover_wait(now)
             await self._disclose(now)
             await self._correct_price(now)
             await self._send_slip_note()
             await asyncio.sleep(TICK_S)
+
+    async def _instruct(self, text: str) -> None:
+        self._unanswered_at = None  # the instruction gets the agent talking
+        await self._provider.send_instruction(text)
+
+    async def _chase_answer(self, now: float) -> None:
+        """Ask once for a reply that never came."""
+        if self._unanswered_at is None:
+            return
+        if self._tool_tasks or self.pacer.is_speaking:
+            self._unanswered_at = now
+        elif self._hangup_requested_at is not None:
+            self._unanswered_at = None
+        elif now - self._unanswered_at >= UNANSWERED_AFTER_S and not self._vad.speaking:
+            self._unanswered_at = None
+            self.metrics.count("unanswered")
+            if self._provider.capabilities.supports_instructions:
+                await self._instruct(UNANSWERED_INSTRUCTION)
 
     async def _disclose(self, now: float) -> None:
         """Once both sides are quiet, check the introduction was heard; if not, ask for it."""
@@ -774,7 +807,7 @@ class CallSession:
             self._intro_from_ms = self.pacer.played_ms
             self._silent_since = None
             also = " and that this call is recorded" if recorded else ""
-            await self._provider.send_instruction(DISCLOSE_INSTRUCTION.format(recorded=also))
+            await self._instruct(DISCLOSE_INSTRUCTION.format(recorded=also))
 
     async def _cleanup(self, tasks: dict[str, asyncio.Task]) -> None:
         self._ending = True

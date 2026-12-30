@@ -597,8 +597,36 @@ async def test_an_interruption_with_words_gets_no_check_in(tmp_path):
         await call.caller(voice(400) + silence(300))
         await call.agent(base.Interrupted())
         await call.agent(base.Transcript("caller", "Ek minute"))
-        await pass_time(call, 5)
+        await pass_time(call, 3)
         assert call.provider.instructions == []
+        await pass_time(call, 5)  # but if no answer ever comes, it is asked for once
+        [chased] = call.provider.instructions
+        assert "waiting for you" in chased
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_turn_the_vendor_never_answers_is_chased_once(tmp_path, answered):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.caller(voice(600) + silence(300))
+        await call.agent(base.Transcript("caller", "Thank you, bye."))
+        if answered:
+            await call.agent(base.AudioOut(voice(200)))
+        await pass_time(call, 3)
+        assert call.provider.instructions == []
+        await pass_time(call, 6)
+        assert len(call.provider.instructions) == (0 if answered else 1)
+
+
+async def test_a_running_tool_is_not_chased(tmp_path):
+    provider = FakeProvider(emits_interrupted=True)
+    async with Call(tmp_path, provider, record_calls=False) as call:
+        await call.caller(voice(600) + silence(300))
+        call.session._tool_tasks.add(task := asyncio.create_task(asyncio.sleep(60)))
+        await pass_time(call, 7)
+        assert call.provider.instructions == []
+        call.session._tool_tasks.discard(task)
+        task.cancel()
 
 
 async def test_unverified_price_and_guardrail_violations_are_caught_and_steered(tmp_path):
@@ -672,15 +700,15 @@ async def test_a_finished_turn_is_ended_at_once_and_each_stage_is_timed(tmp_path
     async with Call(tmp_path, provider, record_calls=False, session_args=args) as call:
         await call.caller(voice(1000) + silence(100))
         await settle()  # the detector answers from its thread
-        await call.caller(silence(80))
+        await call.caller(silence(240))
         assert provider.turns_ended == 0
-        await call.caller(silence(400))
+        await call.caller(silence(240))
         assert provider.turns_ended == 1
         call.clock.advance(0.3)
         await call.agent(base.AudioOut(voice(200)))
     metrics = call.log()["metrics"]
-    assert 200 <= metrics["turn_decide_ms"]["p50"] <= 240
-    assert 500 <= metrics["model_ms"]["p50"] <= 700
+    assert 440 <= metrics["turn_decide_ms"]["p50"] <= 460
+    assert 400 <= metrics["model_ms"]["p50"] <= 500
 
 
 async def test_an_unfinished_sentence_is_left_to_the_vendors_longer_limit(tmp_path):

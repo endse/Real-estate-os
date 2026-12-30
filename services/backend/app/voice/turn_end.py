@@ -19,8 +19,10 @@ MAX_AUDIO_MS = 8000
 NEW_TURN_MS = 2000  # speech after a shorter gap continues the sentence, even if the turn was ended
 # (at least this likely to be finished, wait this long). Below the last one: the vendor's limit.
 # Chosen on the Hindi part of pipecat-ai/smart-turn-data-v3.1-test at 8 kHz: 87% of finished turns
-# and 6% of unfinished ones score 0.9 or more, 96% and 17% score 0.5, 98% and 27% score 0.1.
-WAITS = ((0.9, 240), (0.5, 600), (0.1, 1000))
+# and 6% of unfinished ones score 0.9 or more, 96% and 17% score 0.5. The waits favour patience:
+# a turn ended between two clauses gets an answer to half a sentence, often without the search. At
+# 240 ms that happened in 31 of the 77 whole lines in evals/bench/audio, at 440 ms in 9.
+WAITS = ((0.9, 440), (0.5, 1000))
 
 
 def _size(ms: int) -> int:

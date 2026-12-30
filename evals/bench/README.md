@@ -17,7 +17,8 @@ container and `uv sync`. It costs money. From `services/backend`:
 
 Arms are in `config.py` (`before` is commit 3222030, `after` the current files), or give
 `--arms-file` a JSON file of `name -> {ref, env}`. Each arm runs with the settings in its own
-`render.yaml`. `--arms before,before` compares a version with itself, which shows the noise.
+`render.yaml`, plus `env`: `after` turns the detector on, which `render.yaml` leaves off. The report
+lists the settings that differ and how often the detector ended a turn. `--arms before,before` compares a version with itself, which shows the noise.
 Scenarios are in `scenarios.py`.
 
 ## Requests and quotas

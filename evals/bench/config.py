@@ -26,7 +26,8 @@ TTS_MODELS = {
 # ref: a git ref, or WORKTREE for the current files. env: overrides of that version's render.yaml.
 DEFAULT_ARMS: dict[str, dict] = {
     "before": {"ref": "3222030", "env": {}},
-    "after": {"ref": "WORKTREE", "env": {}},
+    # Off in render.yaml until it is measured there, but it is most of what is being compared.
+    "after": {"ref": "WORKTREE", "env": {"TURN_DETECTOR": "smart_turn"}},
 }
 
 # Keys of render.yaml that describe the hosting, not the agent.

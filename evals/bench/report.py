@@ -35,6 +35,10 @@ def _one(value: object) -> list[float]:
     return [] if value is None else [float(value)]
 
 
+def _gateway(call: dict, name: str, stat: str) -> list[float]:
+    return _one(((call["db"].get("gateway_metrics") or {}).get(name) or {}).get(stat))
+
+
 def _judge(call: dict, key: str) -> list[float]:
     judge = call.get("judge")
     if not judge:
@@ -88,6 +92,10 @@ METRICS: dict[str, tuple[Callable[[dict], list[float]], Callable[[list[float]], 
     ),
     "tool_calls_per_call": (lambda c: [float(len(c["db"]["tools"]))], _mean),
     "errors_per_call": (lambda c: [float(len(c["db"]["errors"]))], _mean),
+    # 0 or missing means that the turn detector did not run.
+    "turns_ended_by_detector_per_call": (lambda c: _gateway(c, "turn_decide_ms", "count"), _mean),
+    "detector_decides_p50_ms": (lambda c: _gateway(c, "turn_decide_ms", "p50"), _median),
+    "model_after_decision_p50_ms": (lambda c: _gateway(c, "model_ms", "p50"), _median),
     "input_tokens_per_call": (lambda c: _one(c["db"]["input_tokens"]), _mean),
     "booking_rate": (lambda c: [float(c["db"]["booked"])] if c["booking"] else [], _mean),
     "goal_met_rate": (lambda c: _judge(c, "goal_met"), _mean),
@@ -207,6 +215,13 @@ def markdown(summary: dict, run: dict) -> str:
         "",
     ]
     lines += [f"- {name}: `{info['revision']}`" for name, info in run.get("arms", {}).items()]
+    settings = [info.get("env") or {} for info in run.get("arms", {}).values()]
+    if len(settings) == 2:
+        differ = sorted(
+            k for k in {**settings[0], **settings[1]} if len({s.get(k) for s in settings}) > 1
+        )
+        shown = [f"{k} {settings[0].get(k, '-')} / {settings[1].get(k, '-')}" for k in differ]
+        lines += ["", f"Settings that differ: {', '.join(shown) or 'none'}."]
     lines += [
         "",
         f"## Metrics (difference is {second} minus {first}; interval resamples calls)",
