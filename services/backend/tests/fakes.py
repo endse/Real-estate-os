@@ -133,17 +133,22 @@ class FakeProvider:
         emits_interrupted: bool = False,
         connect_error: Exception | None = None,
         supports_instructions: bool | None = None,
+        accepts_turn_end: bool = False,
     ):
         self.capabilities = base.Capabilities(
             True,
             emits_interrupted,
             emits_interrupted if supports_instructions is None else supports_instructions,
+            supports_notes=emits_interrupted,
+            accepts_turn_end=accepts_turn_end,
         )
         self.connect_error = connect_error
         self.config: base.SessionConfig | None = None
         self.audio: list[bytes] = []
         self.results: list[tuple[str, dict]] = []
         self.instructions: list[str] = []
+        self.notes: list[str] = []
+        self.turns_ended = 0
         self.queue: asyncio.Queue = asyncio.Queue()
         self.closed = False
 
@@ -169,6 +174,12 @@ class FakeProvider:
 
     async def send_instruction(self, text: str) -> None:
         self.instructions.append(text)
+
+    async def send_note(self, text: str) -> None:
+        self.notes.append(text)
+
+    async def end_turn(self) -> None:
+        self.turns_ended += 1
 
     async def send_tool_result(self, call_id: str, result: dict) -> None:
         self.results.append((call_id, result))

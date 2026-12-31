@@ -29,6 +29,10 @@ class CallMetrics:
         self._reply_ms: list[float] = []
         self._barge_ms: list[float] = []
         self._tool_ms: list[float] = []
+        self._decide_ms: list[float] = []  # caller stopped -> we told the model to answer
+        self._model_ms: list[float] = []  # told to answer -> its first audio
+        self._decided_at: float | None = None
+        self._counts: dict[str, int] = {}
         self._talk_overs = 0
         self._agent_starts = 0
         self._recent_starts: list[float] = []  # send times of recent agent speech starts
@@ -51,6 +55,18 @@ class CallMetrics:
                 self._reply(sent_at)
             self._agent_end = begins + FRAME_MS / 1000
 
+    def turn_decided(self, at: float, quiet_ms: int) -> None:
+        self._decide_ms.append(float(quiet_ms))
+        self._decided_at = at
+
+    def model_audio(self, at: float) -> None:
+        if self._decided_at is not None:
+            self._model_ms.append((at - self._decided_at) * 1000)
+            self._decided_at = None
+
+    def count(self, what: str) -> None:
+        self._counts[what] = self._counts.get(what, 0) + 1
+
     def _reply(self, sent_at: float) -> None:
         if self._awaiting_reply is not None:
             self._reply_ms.append(max(0.0, sent_at - self._awaiting_reply) * 1000)
@@ -65,6 +81,7 @@ class CallMetrics:
             if any(end <= s <= at and at - s <= TALK_OVER_RESUME_S for s in self._recent_starts):
                 self._talk_overs += 1
         self._awaiting_reply = None
+        self._decided_at = None
 
     def caller_speech_end(self, at: float) -> None:
         """`at` is the last voiced frame, so this may arrive after the reply has started."""
@@ -92,4 +109,7 @@ class CallMetrics:
             "barge_in_stop_ms": _stats(self._barge_ms),
             "talk_overs": {"count": self._talk_overs, "agent_starts": self._agent_starts},
             "tool_ms": _stats(self._tool_ms),
+            "turn_decide_ms": _stats(self._decide_ms),
+            "model_ms": _stats(self._model_ms),
+            "counts": dict(self._counts),
         }

@@ -281,6 +281,35 @@ async def agree_and_book(tools, tool_call_id=None, **changes) -> dict:
     return await tools.execute("book_visit", book_args(**changes), tool_call_id)
 
 
+async def test_a_name_given_before_the_yes_says_that_nothing_is_booked(db, org, owner):
+    tools = await make_call(db, org, number())
+    before = await tools.execute("save_caller_details", {"city": "Noida"})
+    assert "booking" not in before
+    asked = await tools.execute("book_visit", book_args(confirmed=False))
+    tools.caller_spoke()
+    named = await tools.execute("save_caller_details", {"name": "Priya Verma"})
+    assert "NOT booked" in named["booking"] and asked["read_back"] in named["booking"]
+    assert (await tools.execute("book_visit", book_args()))["booked"] is True
+    after = await tools.execute("save_caller_details", {"bhk": 2})
+    assert "booking" not in after
+
+
+@pytest.mark.parametrize("how", ["search", "time", "refused"])
+async def test_a_dropped_visit_is_not_brought_up_again(db, org, owner, how):
+    tools = await make_call(db, org, number())
+    assert "read_back" in await tools.execute("book_visit", book_args(confirmed=False))
+    tools.caller_spoke()
+    if how == "search":
+        await tools.execute("search_properties", {"city": "Noida"})
+    elif how == "time":
+        for _ in range(3):
+            tools.caller_spoke()
+    else:
+        past = {**book_args(confirmed=False), "starts_at": "2020-01-01T10:00:00+05:30"}
+        assert "error" in await tools.execute("book_visit", past)
+    assert "booking" not in await tools.execute("save_caller_details", {"bhk": 3})
+
+
 async def test_nothing_is_booked_until_the_caller_answers_the_read_back(db, org, owner):
     tools = await make_call(db, org, number())
     tools.caller_spoke()
@@ -352,6 +381,7 @@ async def test_booking_then_replay_and_a_taken_slot(db, org, owner):
         "missing_name": True,
         "booked": True,
         "host": "sales_team",
+        "next": "Tell them in the caller's language, then give the reference.",
         "reference": reference,
         "reference_spoken": " ".join(reference.replace("-", "")),
         "time": "Tuesday 8 January, 10 AM",

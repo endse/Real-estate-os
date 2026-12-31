@@ -30,6 +30,8 @@ class Capabilities:
     full_duplex: bool  # can listen while speaking
     emits_interrupted: bool  # tells us when to drop queued audio
     supports_instructions: bool = False  # accepts mid-call send_instruction()
+    supports_notes: bool = False  # accepts send_note(), which does not make the agent speak
+    accepts_turn_end: bool = False  # accepts end_turn()
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,15 @@ class VoiceProvider(Protocol):
 
     async def send_instruction(self, text: str) -> None:
         """Prompt the agent to speak. Only called if capabilities.supports_instructions."""
+
+    async def send_note(self, text: str) -> None:
+        """Tell the agent something for its next turn, without prompting it to speak.
+
+        Only called if capabilities.supports_notes, while neither side is talking.
+        """
+
+    async def end_turn(self) -> None:
+        """The caller has finished: answer now. Only called if capabilities.accepts_turn_end."""
 
     async def send_tool_result(self, call_id: str, result: dict[str, Any]) -> None: ...
 

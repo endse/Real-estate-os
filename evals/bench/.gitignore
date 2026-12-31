@@ -1,0 +1,6 @@
+.cache/
+results/*/calls/
+results/*/listening/
+*.wav
+!audio/**/*.wav
+__pycache__/

@@ -59,6 +59,11 @@ class CallerVad:
         """Length of the current utterance up to its last voiced frame."""
         return (self._last - self._first + 1) * FRAME_MS if self._speaking else 0
 
+    @property
+    def quiet_ms(self) -> int | None:
+        """Time since the last voiced frame of speech. None before the caller first speaks."""
+        return (self._index - self._last) * FRAME_MS if self._last else None
+
     def process(self, pcm: bytes, now: float) -> list[SpeechStart | SpeechEnd]:
         self._buffer += pcm
         events: list[SpeechStart | SpeechEnd] = []

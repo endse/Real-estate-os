@@ -1,8 +1,10 @@
+import asyncio
 import base64
 import json
 import logging
 
 import numpy as np
+import pytest
 
 from app.voice.providers.base import (
     AudioOut,
@@ -208,6 +210,38 @@ async def test_single_model_instructions_temperature_and_batched_tool_responses(
         await provider.close()
 
 
+async def test_a_saved_detail_waits_for_the_search_that_follows_it():
+    """Answered alone, the model starts talking about homes before the search has run."""
+
+    def call(ident: str, name: str) -> dict:
+        return {"toolCall": {"functionCalls": [{"id": ident, "name": name, "args": {}}]}}
+
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        for _ in range(2):  # setup, greeting
+            await vendor.next()
+        events = provider.events()
+        await vendor.send(call("s", "save_caller_details"))
+        await next_event(events)
+        await provider.send_tool_result("s", {"saved": ["city"]})
+        await vendor.send(call("q", "search_properties"))
+        await next_event(events)
+        await asyncio.sleep(0.3)
+        assert vendor.received.empty()  # not even after the hold: the search is still running
+        await provider.send_tool_result("q", {"results": []})
+        sent = (await vendor.next())["toolResponse"]["functionResponses"]
+        assert [r["id"] for r in sent] == ["s", "q"]
+
+        # On its own it is still answered, and the next call starts afresh.
+        await vendor.send(call("s2", "save_caller_details"))
+        await next_event(events)
+        await provider.send_tool_result("s2", {"saved": ["name"]})
+        [alone] = (await vendor.next())["toolResponse"]["functionResponses"]
+        assert alone["id"] == "s2"
+        await provider.close()
+
+
 async def test_ending_the_call_does_not_prompt_another_goodbye():
     async with FakeVendor(READY) as vendor:
         provider = make(vendor.url)
@@ -262,3 +296,70 @@ async def test_vendor_drop(caplog):
         await provider.send_tool_result("x", {})
         await provider.close()
         assert KEY not in caplog.text
+
+
+async def test_a_note_does_not_prompt_speech_and_a_turn_can_be_ended():
+    async with FakeVendor(READY) as vendor:
+        provider, _ = await session(vendor)
+        assert provider.capabilities.supports_notes and provider.capabilities.accepts_turn_end
+        await provider.send_note("be brief")
+        # realtimeInput text would be answered aloud.
+        assert await vendor.next() == {
+            "clientContent": {
+                "turns": [{"role": "user", "parts": [{"text": "be brief"}]}],
+                "turnComplete": False,
+            }
+        }
+        await provider.end_turn()
+        assert await vendor.next() == {"realtimeInput": {"audioStreamEnd": True}}
+        await provider.close()
+
+
+def tool_call(ident: str, name: str) -> dict:
+    return {"toolCall": {"functionCalls": [{"id": ident, "name": name, "args": {}}]}}
+
+
+async def test_a_ready_result_does_not_wait_for_an_earlier_slow_search():
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        for _ in range(2):  # setup, greeting
+            await vendor.next()
+        events = provider.events()
+        for ident, name in (("q", "search_properties"), ("h", "request_human")):
+            await vendor.send(tool_call(ident, name))
+            await next_event(events)
+        await provider.send_tool_result("h", {"ok": True})
+        [sent] = (await vendor.next())["toolResponse"]["functionResponses"]
+        assert sent["id"] == "h"
+        await provider.close()
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_a_held_result_that_fails_ends_the_session_and_close_drops_it(monkeypatch, closed):
+    async with FakeVendor(READY) as vendor:
+        provider = make(vendor.url)
+        await provider.connect(CONFIG)
+        events = provider.events()
+        await vendor.send(tool_call("s", "save_caller_details"))
+        await next_event(events)
+        sends = []
+
+        async def broken(message, ws=None):
+            sends.append(message)
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr(provider, "_send", broken)
+        await provider.send_tool_result("s", {"saved": ["name"]})
+        if closed:
+            await provider.close()
+            await asyncio.sleep(0.3)
+            assert sends == [] and not provider._held
+        else:
+            error = await next_event(events)
+            assert (error.code, error.message, error.fatal) == (
+                "tool_result_failed",
+                "RuntimeError",
+                True,
+            )
+            await provider.close()

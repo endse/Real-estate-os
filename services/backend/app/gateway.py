@@ -30,6 +30,7 @@ from app.tools.registry import ToolRegistry
 from app.voice import call_store, exotel
 from app.voice.providers import base
 from app.voice.session import CallSession
+from app.voice.turn_detector import turn_scorer
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +113,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if settings.voice_provider == "gemini_live":
+            await asyncio.to_thread(turn_scorer, settings)  # not during the first call
         try:
             yield
         finally:

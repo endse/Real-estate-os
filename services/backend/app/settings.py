@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Sulafat"
     gemini_live_language: str = "hi-IN"
+    # How long Gemini waits by itself before it answers. Used only while turn_detector is "off".
     gemini_live_silence_ms: int = 800
     # HIGH start catches short answers like "haan"; LOW end lets callers pause mid-sentence.
     gemini_live_start_sensitivity: Literal["LOW", "HIGH"] = "HIGH"
@@ -70,6 +71,15 @@ class Settings(BaseSettings):
     # call comes from a new made-up number, so the agent knows nothing from earlier tests.
     dev_line: str = "+918000000000"
     dev_caller: str = ""
+
+    # smart_turn: a small model on this server hears whether the caller has finished, and the agent
+    # then answers at once (Gemini only). An unfinished sentence gets up to turn_max_pause_ms.
+    turn_detector: Literal["off", "smart_turn"] = "smart_turn"
+    turn_max_pause_ms: int = 2000
+    # A short "one moment" in the agent's voice, only when a lookup is slow.
+    wait_sounds: bool = True
+    # A quiet "hmm" while the caller tells a longer story. Off until listeners prefer it.
+    listen_sounds: bool = False
 
     playback_lead_ms: int = 200
     barge_in_ms: int = 300

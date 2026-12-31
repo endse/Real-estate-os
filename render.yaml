@@ -82,6 +82,15 @@ services:
         value: LOW
       - key: GEMINI_LIVE_TEMPERATURE
         value: "0.4"
+      # smart_turn answers sooner, but was never measured on this plan's small CPU. Measure first.
+      - key: TURN_DETECTOR
+        value: "off"
+      - key: TURN_MAX_PAUSE_MS
+        value: "2000"
+      - key: WAIT_SOUNDS
+        value: "true"
+      - key: LISTEN_SOUNDS
+        value: "false"
       - key: SESSION_HOURS
         value: "12"
       - key: COOKIE_SECURE
